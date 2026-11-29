@@ -1,6 +1,10 @@
 """GPU inference followed by CPU operating-point and small-object metrics."""
 
 import csv
+import json
+import math
+import multiprocessing
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -18,12 +22,14 @@ def precision_recall(tp, fp, fn):
 def collect_predictions(model, data_yaml, cfg, confidence, nms_iou, section, max_detections=None):
     """Keep only CPU lists; never retain Results or CUDA tensors between images."""
     images, labels, names = _load_dataset(data_yaml)
+    device = _device_ids(section.device)[0]
     predictions = model.predict(
         source=[str(path) for path in images], stream=True, save=False, verbose=False,
         imgsz=int(getattr(section, "imgsz", cfg.model.imgsz)), conf=float(confidence), iou=float(nms_iou),
         max_det=int(max_detections if max_detections is not None else cfg.evaluation.inference.max_detections),
         batch=int(section.batch_size),
-        device=section.device, half=bool(section.amp) and str(section.device) != "cpu",
+        device=int(device) if device.isdigit() else device,
+        half=bool(section.amp) and device != "cpu",
         tile=section.tile, workers=0,
     )
     records = []
@@ -33,6 +39,112 @@ def collect_predictions(model, data_yaml, cfg, confidence, nms_iou, section, max
                         "ground_truths": _read_ground_truth(labels / f"{path.stem}.txt", width, height),
                         "predictions": _read_predictions(result)})
     return records, names
+
+
+def _device_ids(value):
+    """Normalize evaluation.device into Ultralytics device IDs."""
+    from omegaconf import OmegaConf
+    if OmegaConf.is_list(value):
+        raw = OmegaConf.to_container(value, resolve=True)
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        text = str(value).strip()
+        if text.lower() in {"cpu", "mps"}:
+            return [text.lower()]
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        raw = text.split(",")
+    devices = []
+    for item in raw:
+        device = str(item).strip().lower()
+        if device.startswith("cuda:"):
+            device = device.split(":", 1)[1]
+        if not device.isdigit():
+            raise ValueError("Multi-GPU evaluation requires evaluation.device as GPU IDs, e.g. [0,1]")
+        if device not in devices:
+            devices.append(device)
+    if not devices:
+        raise ValueError("evaluation.device must select at least one GPU")
+    return devices
+
+
+def _multi_gpu_prediction_worker(checkpoint, image_paths, output_path, device, batch_size,
+                                 imgsz, confidence, nms_iou, max_detections, amp, tile):
+    """Predict one image shard on one GPU and save CPU predictions to JSON."""
+    from src.diagnostics import _read_predictions
+    from ultralytics import YOLO, settings
+
+    settings.update({"wandb": False})
+    model = YOLO(checkpoint)
+    results = model.predict(
+        source=image_paths, stream=True, save=False, verbose=False,
+        imgsz=int(imgsz), conf=float(confidence), iou=float(nms_iou),
+        max_det=int(max_detections), batch=int(batch_size), device=int(device),
+        half=bool(amp), tile=bool(tile), workers=0,
+    )
+    rows = []
+    for image_path, result in zip(image_paths, results, strict=True):
+        rows.append({"image": str(Path(image_path).resolve()), "predictions": _read_predictions(result)})
+    Path(output_path).write_text(json.dumps(rows), encoding="utf-8")
+
+
+def collect_predictions_multi_gpu(checkpoint, data_yaml, cfg, confidence, nms_iou, section,
+                                  max_detections=None):
+    """Shard validation images across selected GPUs, then merge predictions on CPU."""
+    images, labels, names = _load_dataset(data_yaml)
+    devices = _device_ids(section.device)
+    shards = [images[index::len(devices)] for index in range(len(devices))]
+    batch_size = max(1, math.ceil(int(section.batch_size) / len(devices)))
+    max_detections = int(max_detections if max_detections is not None
+                         else cfg.evaluation.inference.max_detections)
+    predictions_by_image = {}
+
+    with tempfile.TemporaryDirectory(prefix="traffic-sign-multi-gpu-") as temporary:
+        context = multiprocessing.get_context("spawn")
+        processes = []
+        for index, (device, shard) in enumerate(zip(devices, shards, strict=True)):
+            if not shard:
+                continue
+            output_path = str(Path(temporary) / f"predictions-gpu-{device}.json")
+            process = context.Process(
+                target=_multi_gpu_prediction_worker,
+                args=(str(checkpoint), [str(path.resolve()) for path in shard], output_path,
+                      device, batch_size, int(getattr(section, "imgsz", cfg.model.imgsz)),
+                      confidence, nms_iou, max_detections,
+                      bool(section.amp) and str(device) != "cpu", bool(section.tile)),
+                name=f"evaluate-gpu-{device}",
+            )
+            process.start()
+            processes.append((device, process, output_path))
+
+        for _, process, _ in processes:
+            process.join()
+        failed = [(device, process.exitcode) for device, process, _ in processes if process.exitcode]
+        if failed:
+            details = ", ".join(f"GPU {device}: exit code {code}" for device, code in failed)
+            raise RuntimeError(f"Multi-GPU prediction worker failed ({details}); see worker traceback above")
+
+        for _, _, output_path in processes:
+            for row in json.loads(Path(output_path).read_text(encoding="utf-8")):
+                predictions_by_image[row["image"]] = row["predictions"]
+
+    records = []
+    for path in images:
+        key = str(path.resolve())
+        if key not in predictions_by_image:
+            raise RuntimeError(f"No prediction returned for validation image {path}")
+        height, width = _image_size(path)
+        records.append({"image": path.name,
+                        "ground_truths": _read_ground_truth(labels / f"{path.stem}.txt", width, height),
+                        "predictions": predictions_by_image[key]})
+    return records, names
+
+
+def _image_size(path):
+    from PIL import Image
+    with Image.open(path) as image:
+        return image.height, image.width
 
 
 def operating_metrics(records, names, confidence, match_iou, cutoffs):
@@ -139,14 +251,21 @@ def run_evaluation(cfg):
         validate_evaluation_config(cfg.evaluation.inference, cfg.evaluation.small_object_area_cutoffs_px2)
         if not 0 <= float(cfg.evaluation.conf) <= 1 or not 0 < float(cfg.evaluation.match_iou) <= 1:
             raise ValueError("Invalid evaluation.conf or evaluation.match_iou")
+        devices = _device_ids(cfg.evaluation.device)
+        # Standalone Ultralytics validation selects one device. Divide the
+        # requested total batch across GPUs; the custom prediction pass below
+        # actually shards images and runs workers on every selected GPU.
+        ultralytics_device = devices[0]
+        native_batch_size = max(1, math.ceil(int(cfg.evaluation.batch_size) / len(devices)))
         data_yaml = prepare_analysis(cfg, expected)
         from ultralytics import YOLO, settings
         settings.update({"wandb": False})
         model = YOLO(str(checkpoint))
         # Native AP/curves are computed first; no training model exists in this process.
         native = model.val(
-            data=str(data_yaml), imgsz=int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), batch=int(cfg.evaluation.batch_size),
-            device=cfg.evaluation.device, half=bool(cfg.evaluation.amp) and str(cfg.evaluation.device) != "cpu",
+            data=str(data_yaml), imgsz=int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), batch=native_batch_size,
+            device=int(ultralytics_device) if ultralytics_device.isdigit() else ultralytics_device,
+            half=bool(cfg.evaluation.amp) and ultralytics_device != "cpu",
             conf=0.001, iou=float(cfg.evaluation.inference.nms_iou), tile=cfg.evaluation.tile,
             max_det=int(cfg.evaluation.inference.max_detections), workers=int(cfg.evaluation.workers),
             plots=False, verbose=False, project=str(output), name="native", exist_ok=True,
@@ -162,14 +281,22 @@ def run_evaluation(cfg):
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        model = YOLO(str(checkpoint))
-        records, names = collect_predictions(model, data_yaml, cfg, min(0.001, float(cfg.evaluation.conf)),
-                                             cfg.evaluation.inference.nms_iou, cfg.evaluation,
-                                             cfg.evaluation.inference.max_detections)
-        del model
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        prediction_confidence = min(0.001, float(cfg.evaluation.conf))
+        if len(devices) > 1:
+            records, names = collect_predictions_multi_gpu(
+                str(checkpoint), data_yaml, cfg, prediction_confidence,
+                cfg.evaluation.inference.nms_iou, cfg.evaluation,
+                cfg.evaluation.inference.max_detections,
+            )
+        else:
+            model = YOLO(str(checkpoint))
+            records, names = collect_predictions(model, data_yaml, cfg, prediction_confidence,
+                                                 cfg.evaluation.inference.nms_iou, cfg.evaluation,
+                                                 cfg.evaluation.inference.max_detections)
+            del model
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         totals, per_class, matrix, size_rows, gt_matches = operating_metrics(
             records, names, float(cfg.evaluation.conf), float(cfg.evaluation.match_iou),
             cfg.evaluation.small_object_area_cutoffs_px2)
