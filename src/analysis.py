@@ -5,8 +5,10 @@ import hashlib
 import importlib.metadata
 import json
 import platform
+import re
 import shutil
 import subprocess
+import warnings
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -127,7 +129,7 @@ def _merge_source_config(cfg, saved):
 
 
 def resolve_analysis(cfg, section="evaluation"):
-    """Download an immutable W&B model version and recover its training context."""
+    """Download an immutable W&B model version and recover available context."""
     reference = OmegaConf.select(cfg, "analysis.checkpoint")
     requested = OmegaConf.select(cfg, "analysis.run_dir")
     if not reference:
@@ -142,39 +144,76 @@ def resolve_analysis(cfg, section="evaluation"):
     cache = Path(cfg.analysis.cache_dir).resolve() / hashlib.sha256(pinned.encode()).hexdigest()[:20]
     source = Path(artifact.download(root=str(cache)))
     checkpoint = source / "best.pt"
-    if not checkpoint.is_file() or not (source / "run_manifest.json").is_file():
-        raise ValueError("This model artifact lacks best.pt or run metadata; use an artifact published by this workflow")
+    if not checkpoint.is_file():
+        raise ValueError("This W&B model artifact does not contain best.pt")
     identity = {"artifact_uri": f"wandb://{pinned}", "checkpoint_sha256": sha256(checkpoint)}
-    source_manifest = read_json(source / "run_manifest.json")
-    root = Path(requested).resolve() if requested else Path(cfg.output_dir).resolve() / source_manifest["run_name"]
+    source_manifest_path = source / "run_manifest.json"
+    source_manifest = read_json(source_manifest_path) if source_manifest_path.is_file() else {}
+    has_context = (
+        source_manifest_path.is_file()
+        and (source / "resolved_config.yaml").is_file()
+        and (source / "split" / "split.json").is_file()
+    )
+    if not has_context:
+        warnings.warn(
+            "The W&B artifact has no complete training context (run manifest, resolved config, and split). "
+            "Continuing with the current configuration and dataset; the original training split and "
+            "settings cannot be verified.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    artifact_base = str(artifact.name).split(":", 1)[0]
+    match = re.fullmatch(r"run_(.+)_model", artifact_base)
+    inferred_run_id = match.group(1) if match else str(getattr(artifact, "id", artifact_base))
+    run_id = str(source_manifest.get("run_id") or inferred_run_id)
+    run_name = str(source_manifest.get("run_name") or requested and Path(requested).name or artifact_base)
+    root = Path(requested).resolve() if requested else Path(cfg.output_dir).resolve() / run_name
     root.mkdir(parents=True, exist_ok=True)
+    manifest_path = root / "run_manifest.json"
     if (root / "run_manifest.json").exists():
-        existing = read_json(root / "run_manifest.json")
-        if existing["run_id"] != source_manifest["run_id"]:
+        existing = read_json(manifest_path)
+        if existing.get("run_id") and existing["run_id"] != run_id:
             raise ValueError("analysis.run_dir belongs to another W&B run")
         if existing.get("checkpoint_sha256") and existing["checkpoint_sha256"] != identity["checkpoint_sha256"]:
             raise ValueError("This directory contains results for different weights; choose another analysis.run_dir")
-    for name in ("resolved_config.yaml", "overrides.yaml", "environment.json", "split", "training"):
-        src, dst = source / name, root / name
-        if src.is_dir():
-            shutil.copytree(src, dst, dirs_exist_ok=True)
-        elif src.is_file():
-            shutil.copyfile(src, dst)
-    if not (root / "run_manifest.json").exists():
-        write_json(root / "run_manifest.json", source_manifest)
-    saved = OmegaConf.load(source / "resolved_config.yaml")
-    cfg = _merge_source_config(cfg, saved)
+
+    if has_context:
+        for name in ("resolved_config.yaml", "overrides.yaml", "environment.json", "split", "training"):
+            src, dst = source / name, root / name
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            elif src.is_file():
+                shutil.copyfile(src, dst)
+        saved = OmegaConf.load(source / "resolved_config.yaml")
+        cfg = _merge_source_config(cfg, saved)
+        expected = read_json(source / "split" / "split.json")
+    else:
+        expected = None
+
     if cfg.model.backend != "yolo":
         raise ValueError("Post-training analysis currently supports YOLO only")
-    expected = read_json(source / "split" / "split.json")
-    manifest = read_json(root / "run_manifest.json")
+
+    manifest = read_json(manifest_path) if manifest_path.is_file() else {}
+    manifest.setdefault("run_name", run_name)
+    manifest.setdefault("wandb_run_name", source_manifest.get("wandb_run_name", run_name))
+    manifest.setdefault("run_id", run_id)
+    manifest.setdefault("entity", str(artifact.entity))
+    manifest.setdefault("project", str(artifact.project))
+    manifest.setdefault("wandb_url", source_manifest.get("wandb_url"))
+    manifest.setdefault("backend", cfg.model.backend)
+    manifest.setdefault("stages", {})
     prior = manifest.get("checkpoint_sha256")
     if prior and prior != identity["checkpoint_sha256"]:
         raise ValueError("This analysis directory already contains results for different weights; choose another analysis.run_dir")
     manifest.update(identity)
-    manifest["validation_split_sha256"] = split_hash(expected)
+    manifest["context_source"] = "artifact" if has_context else "current_config_with_missing_artifact_context"
+    if expected is not None:
+        manifest["validation_split_sha256"] = split_hash(expected)
+    else:
+        manifest.setdefault("validation_split_sha256", None)
     manifest["model_upload"] = "complete"
-    write_json(root / "run_manifest.json", manifest)
+    write_json(manifest_path, manifest)
     cfg.analysis.run_dir = str(root)
     if OmegaConf.select(cfg, "analysis.thresholds_file"):
         raise ValueError(
@@ -188,8 +227,19 @@ def prepare_analysis(cfg, expected):
     from src.data import prepare
     data_yaml = prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction)
     actual = read_json(Path(data_yaml).parent / "split.json")
-    if actual["preparation"]["csv_sha256"] != expected["preparation"]["csv_sha256"] or split_hash(actual) != split_hash(expected):
+    if expected is not None and (
+        actual["preparation"]["csv_sha256"] != expected["preparation"]["csv_sha256"]
+        or split_hash(actual) != split_hash(expected)
+    ):
         raise ValueError("Dataset CSV or validation split differs from the training run")
+    root = Path(cfg.analysis.run_dir)
+    (root / "split").mkdir(parents=True, exist_ok=True)
+    for name in ("split.json", "train.txt", "val.txt"):
+        shutil.copyfile(Path(data_yaml).parent / name, root / "split" / name)
+    manifest_path = root / "run_manifest.json"
+    manifest = read_json(manifest_path)
+    manifest["validation_split_sha256"] = split_hash(actual)
+    write_json(manifest_path, manifest)
     return data_yaml
 
 

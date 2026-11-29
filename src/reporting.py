@@ -77,9 +77,12 @@ def _evaluation_plots(directory):
               selected=read_json(directory / "metrics.json")["confidence"])
     small = rows(directory / "small_object_metrics.csv")
     if small:
-        _plot(directory / "small_object_ap.png", "Small-object AP — cumulative, overlapping ranges (original pixels)",
+        _plot(directory / "small_object_ap.png", "Small-object AP and recall — cumulative area cutoffs (original pixels)",
               [f"<{row['area_cutoff_px2_exclusive']} px²\nn={row['gt_bbox_count']}" for row in small],
-              {"COCO AP50": [number(row["ap50"]) for row in small], "COCO AP50:95": [number(row["ap50_95"]) for row in small]}, ylabel="AP; empty groups = N/A", bars=True)
+              {"COCO AP50": [number(row["ap50"]) for row in small],
+               "COCO mAP50:95": [number(row["ap50_95"]) for row in small],
+               "Recall_small": [number(row.get("recall_small")) for row in small]},
+              ylabel="Score", bars=True)
     sizes = rows(directory / "size_recall.csv")
     if sizes:
         labels = [f"[{row['area_min_px2']}, {row['area_max_px2_exclusive'] or '∞'})\nn={row['gt_count']}" for row in sizes]
@@ -206,7 +209,7 @@ def render_report(root):
                     f'<div class="card"><span>{esc(label)}</span><strong>{value:.3f}</strong></div>' for label, value in cards.items()) + '</div>'
                 content += f'<p>Validation images: {summary.get("validation_images", "N/A")}; operating confidence: {summary["confidence"]}; matching IoU: {summary.get("match_iou", "N/A")}</p>'
                 content += '<details><summary>Evaluation settings and provenance</summary><pre>' + esc(json.dumps(summary, indent=2, ensure_ascii=False)) + '</pre></details>'
-                content += '<p>Small-object AP uses cumulative overlapping ranges; recall uses disjoint ranges. Empty groups: N/A. AP confidence = 0.001.</p>'
+                content += '<p>Small-object AP and Recall_small use cumulative area cutoffs. Recall_small uses the configured operating confidence and matching IoU; the separate size-recall table uses disjoint area ranges. Empty groups: N/A; AP confidence = 0.001.</p>'
             elif key == "tuning":
                 _tuning_plots(directory)
                 content += '<p>Thresholds were selected on validation; these are not independent test results.</p>'

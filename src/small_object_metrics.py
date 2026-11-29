@@ -181,28 +181,29 @@ def evaluate_coco_predictions(dataset, predictions):
 
 
 def log_small_object_metrics(dataset, predictions, output_csv, run,
-                             area_cutoffs=DEFAULT_AREA_CUTOFFS):
-    """Write and log area-limited AP for predictions in original-image coordinates."""
+                             area_cutoffs=DEFAULT_AREA_CUTOFFS, recall_small=None):
+    """Write and log area-limited AP and optional operating-point recall."""
     rows, log_values = [], {}
     cutoffs = tuple(int(value) for value in area_cutoffs)
     if not cutoffs or any(value <= 0 for value in cutoffs) or len(set(cutoffs)) != len(cutoffs):
         raise ValueError("small-object area cutoffs must be unique positive pixel areas")
     for cutoff in sorted(cutoffs):
         eligible = [annotation for annotation in dataset["annotations"] if annotation["area"] < cutoff]
-        eligible_images = {annotation["image_id"] for annotation in eligible}
         ap50, ap50_95 = _run_coco_area_eval(dataset, predictions, cutoff) if eligible else (None, None)
         suffix = f"area_lt_{cutoff}"
+        recall = (recall_small or {}).get(cutoff)
         rows.append({"area_cutoff_px2_exclusive": cutoff, "gt_bbox_count": len(eligible),
-                     "gt_image_count": len(eligible_images), "ap50": ap50, "ap50_95": ap50_95})
+                     "ap50": ap50, "ap50_95": ap50_95, "recall_small": recall})
         log_values[f"small_eval/{suffix}/AP50"] = ap50
-        log_values[f"small_eval/{suffix}/AP50_95"] = ap50_95
+        log_values[f"small_eval/{suffix}/mAP50-95"] = ap50_95
         log_values[f"small_eval/{suffix}/gt_bbox_count"] = len(eligible)
-        log_values[f"small_eval/{suffix}/gt_image_count"] = len(eligible_images)
+        if recall is not None:
+            log_values[f"small_eval/{suffix}/Recall_small"] = float(recall)
     output_csv = Path(output_csv)
     output_csv.parent.mkdir(parents=True, exist_ok=True)
     with output_csv.open("w", encoding="utf-8-sig", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=[
-            "area_cutoff_px2_exclusive", "gt_bbox_count", "gt_image_count", "ap50", "ap50_95",
+            "area_cutoff_px2_exclusive", "gt_bbox_count", "ap50", "ap50_95", "recall_small",
         ])
         writer.writeheader()
         writer.writerows(rows)

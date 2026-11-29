@@ -88,6 +88,17 @@ def operating_metrics(records, names, confidence, match_iou, cutoffs):
     return totals, per_class, matrix, size_rows, gt_matches
 
 
+def cumulative_small_recall(gt_matches, cutoffs):
+    """Recall for cumulative small-box area cutoffs at the configured operating point."""
+    result = {}
+    for cutoff in map(int, cutoffs):
+        eligible = [item for item in gt_matches if item["area_px2"] < cutoff]
+        result[cutoff] = (
+            sum(bool(item["detected"]) for item in eligible) / len(eligible) if eligible else None
+        )
+    return result
+
+
 def _save_native_metrics(result, names, output):
     ap = {int(class_id): (float(ap50), float(ap95)) for class_id, ap50, ap95 in
           zip(result.box.ap_class_index, result.box.ap50, result.box.ap, strict=True)}
@@ -111,9 +122,9 @@ def _small_object_wandb_metrics(path):
         for row in csv.DictReader(stream):
             prefix = f"small_eval/area_lt_{int(row['area_cutoff_px2_exclusive'])}"
             values[f"{prefix}/gt_bbox_count"] = int(row["gt_bbox_count"])
-            values[f"{prefix}/gt_image_count"] = int(row["gt_image_count"])
-            for field, metric in (("ap50", "AP50"), ("ap50_95", "AP50_95")):
-                if row[field] not in (None, ""):
+            for field, metric in (("ap50", "AP50"), ("ap50_95", "mAP50-95"),
+                                  ("recall_small", "Recall_small")):
+                if row.get(field) not in (None, ""):
                     values[f"{prefix}/{metric}"] = float(row[field])
     return values
 
@@ -186,7 +197,9 @@ def run_evaluation(cfg):
                                          "bbox": [x1, y1, x2 - x1, y2 - y1], "score": prediction["confidence"]})
         coco50, coco95 = evaluate_coco_predictions(dataset, coco_predictions)
         log_small_object_metrics(dataset, coco_predictions, output / "small_object_metrics.csv", None,
-                                 cfg.evaluation.small_object_area_cutoffs_px2)
+                                 cfg.evaluation.small_object_area_cutoffs_px2,
+                                 recall_small=cumulative_small_recall(
+                                     gt_matches, cfg.evaluation.small_object_area_cutoffs_px2))
         source = read_json(root / "run_manifest.json")
         summary = {"run_name": source["run_name"], "artifact_uri": source["artifact_uri"],
                    "source_run_id": source["run_id"], "source_wandb_url": source.get("wandb_url"),
