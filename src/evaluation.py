@@ -15,13 +15,14 @@ def precision_recall(tp, fp, fn):
             "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0}
 
 
-def collect_predictions(model, data_yaml, cfg, confidence, nms_iou, section):
+def collect_predictions(model, data_yaml, cfg, confidence, nms_iou, section, max_detections=None):
     """Keep only CPU lists; never retain Results or CUDA tensors between images."""
     images, labels, names = _load_dataset(data_yaml)
     predictions = model.predict(
         source=[str(path) for path in images], stream=True, save=False, verbose=False,
-        imgsz=int(cfg.model.imgsz), conf=float(confidence), iou=float(nms_iou),
-        max_det=int(cfg.evaluation.inference.max_detections), batch=int(section.batch_size),
+        imgsz=int(getattr(section, "imgsz", cfg.model.imgsz)), conf=float(confidence), iou=float(nms_iou),
+        max_det=int(max_detections if max_detections is not None else cfg.evaluation.inference.max_detections),
+        batch=int(section.batch_size),
         device=section.device, half=bool(section.amp) and str(section.device) != "cpu",
         tile=section.tile, workers=0,
     )
@@ -133,7 +134,7 @@ def run_evaluation(cfg):
         model = YOLO(str(checkpoint))
         # Native AP/curves are computed first; no training model exists in this process.
         native = model.val(
-            data=str(data_yaml), imgsz=int(cfg.model.imgsz), batch=int(cfg.evaluation.batch_size),
+            data=str(data_yaml), imgsz=int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), batch=int(cfg.evaluation.batch_size),
             device=cfg.evaluation.device, half=bool(cfg.evaluation.amp) and str(cfg.evaluation.device) != "cpu",
             conf=0.001, iou=float(cfg.evaluation.inference.nms_iou), tile=cfg.evaluation.tile,
             max_det=int(cfg.evaluation.inference.max_detections), workers=int(cfg.evaluation.workers),
@@ -141,11 +142,21 @@ def run_evaluation(cfg):
         )
         _, _, names = _load_dataset(data_yaml)
         native_scores = _save_native_metrics(native, names, output)
-        del native
-        records, names = collect_predictions(model, data_yaml, cfg, min(0.001, float(cfg.evaluation.conf)),
-                                             cfg.evaluation.inference.nms_iou, cfg.evaluation)
-        del model
+        # Run the two inference passes with independent GPU lifetimes. Ultralytics
+        # validation can retain CUDA allocations until its predictor/results are
+        # collected, leaving too little VRAM for the subsequent streamed pass.
+        del native, model
+        import gc
         import torch
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        model = YOLO(str(checkpoint))
+        records, names = collect_predictions(model, data_yaml, cfg, min(0.001, float(cfg.evaluation.conf)),
+                                             cfg.evaluation.inference.nms_iou, cfg.evaluation,
+                                             cfg.evaluation.inference.max_detections)
+        del model
+        gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         totals, per_class, matrix, size_rows, gt_matches = operating_metrics(
@@ -184,7 +195,7 @@ def run_evaluation(cfg):
                    "coco": {"ap50": coco50, "ap50_95": coco95}, "operating": totals,
                    "confidence": float(cfg.evaluation.conf), "ap_confidence": 0.001,
                    "match_iou": float(cfg.evaluation.match_iou), "nms_iou": float(cfg.evaluation.inference.nms_iou),
-                   "imgsz": int(cfg.model.imgsz), "tile": cfg.evaluation.tile,
+                   "imgsz": int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), "tile": cfg.evaluation.tile,
                    "max_detections": int(cfg.evaluation.inference.max_detections),
                    "matching": "Same-class IoU matching first; class mistakes count as FP plus FN; operating scores are micro averages."}
         write_json(output / "metrics.json", summary)
@@ -215,8 +226,8 @@ def run_predictions(cfg):
         model = YOLO(str(checkpoint))
         results = model.predict(
             source=[str(path) for path in images], stream=True, save=False, verbose=False,
-            imgsz=int(cfg.model.imgsz), conf=float(cfg.diagnostic.conf),
-            iou=float(cfg.evaluation.inference.nms_iou), max_det=int(cfg.evaluation.inference.max_detections),
+            imgsz=int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)), conf=float(cfg.diagnostic.conf),
+            iou=float(cfg.diagnostic.nms_iou), max_det=int(cfg.diagnostic.max_detections),
             device=cfg.diagnostic.device, batch=int(cfg.diagnostic.batch_size), tile=cfg.diagnostic.tile,
             half=bool(cfg.diagnostic.amp) and str(cfg.diagnostic.device) != "cpu",
         )

@@ -113,11 +113,13 @@ def train(cfg):
 
 
 def _train(cfg):
-    from src.small_object_metrics import validate_evaluation_config
-
-    validate_evaluation_config(
-        cfg.evaluation.inference, cfg.evaluation.small_object_area_cutoffs_px2
-    )
+    train_validation = cfg.training_validation
+    if not 0 <= float(train_validation.score_threshold) <= 1:
+        raise ValueError("training_validation.score_threshold must be between 0 and 1")
+    if not 0 < float(train_validation.nms_iou) <= 1:
+        raise ValueError("training_validation.nms_iou must be greater than 0 and at most 1")
+    if int(train_validation.max_detections) < 1:
+        raise ValueError("training_validation.max_detections must be positive")
     if cfg.tracking.mode not in ("online", "offline"):
         raise ValueError("tracking.mode must be online or offline")
     every = int(cfg.tracking.checkpoint_every)
@@ -199,9 +201,9 @@ def _train(cfg):
         args = dict(data=str(data_yaml), batch=cfg.model.batch_size, imgsz=cfg.model.imgsz,
                     device=device, workers=cfg.model.workers, save_dir=str(save_dir),
                     save_period=-1,
-                    conf=float(cfg.evaluation.inference.score_threshold),
-                    iou=float(cfg.evaluation.inference.nms_iou),
-                    max_det=int(cfg.evaluation.inference.max_detections))
+                    conf=float(cfg.training_validation.score_threshold),
+                    iou=float(cfg.training_validation.nms_iou),
+                    max_det=int(cfg.training_validation.max_detections))
         if checkpoint:
             # Keep original optimizer, epoch budget and training recipe on resume.
             model.train(resume=True, **args)

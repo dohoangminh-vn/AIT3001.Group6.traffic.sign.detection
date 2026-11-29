@@ -111,25 +111,18 @@ def publish_best(directory, checkpoint, run, online=True):
 
 def _merge_source_config(cfg, saved):
     result = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
-    for key in ("model", "data", "seed", "augmentation", "evaluation"):
-        if key in saved:
-            # Runtime evaluation controls retain the current defaults.
-            if key == "evaluation":
-                result.evaluation.inference = saved.evaluation.inference
-                result.evaluation.small_object_area_cutoffs_px2 = saved.evaluation.small_object_area_cutoffs_px2
-            else:
-                result[key] = saved[key]
-    if OmegaConf.select(saved, "model.train_args.tile") is not None:
-        result.evaluation.tile = saved.model.train_args.tile
-        result.diagnostic.tile = saved.model.train_args.tile
-        result.tuning.tile = saved.model.train_args.tile
-    overrides = [item.lstrip("+") for item in task_overrides()
-                 if "=" in item and "." in item.split("=", 1)[0] and not item.startswith("~")]
-    result = OmegaConf.merge(result, OmegaConf.from_dotlist(overrides))
-    keys = {item.split("=", 1)[0] for item in overrides}
-    for section in ("diagnostic", "tuning"):
-        if f"{section}.tile" not in keys:
-            result[section].tile = result.evaluation.tile
+    # Recover only data/split provenance from training. Each post-training
+    # stage keeps its own runtime settings from the current config/CLI.
+    if "data" in saved:
+        runtime_root = result.data.root
+        runtime_prepared = result.data.prepared_dir
+        result.data = saved.data
+        result.data.root = runtime_root
+        result.data.prepared_dir = runtime_prepared
+    if "seed" in saved:
+        result.seed = saved.seed
+    if OmegaConf.select(saved, "model.backend") is not None:
+        result.model.backend = saved.model.backend
     return result
 
 
@@ -137,49 +130,38 @@ def resolve_analysis(cfg, section="evaluation"):
     """Download an immutable W&B model version and recover its training context."""
     reference = OmegaConf.select(cfg, "analysis.checkpoint")
     requested = OmegaConf.select(cfg, "analysis.run_dir")
-    if not reference and requested:
-        reference = read_json(Path(requested) / "run_manifest.json").get("artifact_uri")
     if not reference:
-        raise ValueError("Set analysis.checkpoint to a W&B best-model artifact URI")
+        raise ValueError("Set analysis.checkpoint explicitly to a W&B model artifact URI")
     reference = str(reference)
-    local = Path(reference).expanduser()
-    if local.is_file():
-        root = Path(requested).resolve() if requested else local.resolve().parent.parent
-        if not (root / "resolved_config.yaml").is_file():
-            raise ValueError("Local analysis needs analysis.run_dir with resolved_config.yaml and split/split.json")
-        source = root
-        checkpoint = local.resolve()
-        identity = {"artifact_uri": None, "checkpoint_sha256": sha256(checkpoint)}
-    else:
-        if local.suffix.lower() == ".pt" or local.is_absolute():
-            raise FileNotFoundError(f"Local checkpoint not found: {reference}")
-        import wandb
-        uri = reference.removeprefix("wandb://")
-        artifact = wandb.Api().artifact(uri, type="model")
-        pinned = f"{artifact.entity}/{artifact.project}/{artifact.name}"
-        cache = Path(cfg.analysis.cache_dir).resolve() / hashlib.sha256(pinned.encode()).hexdigest()[:20]
-        source = Path(artifact.download(root=str(cache)))
-        checkpoint = source / "best.pt"
-        if not checkpoint.is_file() or not (source / "run_manifest.json").is_file():
-            raise ValueError("This model artifact lacks best.pt or run metadata; use an artifact published by this workflow")
-        identity = {"artifact_uri": f"wandb://{pinned}", "checkpoint_sha256": sha256(checkpoint)}
-        source_manifest = read_json(source / "run_manifest.json")
-        root = Path(requested).resolve() if requested else Path(cfg.output_dir).resolve() / source_manifest["run_name"]
-        root.mkdir(parents=True, exist_ok=True)
-        if (root / "run_manifest.json").exists():
-            existing = read_json(root / "run_manifest.json")
-            if existing["run_id"] != source_manifest["run_id"]:
-                raise ValueError("analysis.run_dir belongs to another W&B run")
-            if existing.get("checkpoint_sha256") and existing["checkpoint_sha256"] != identity["checkpoint_sha256"]:
-                raise ValueError("This directory contains results for different weights; choose another analysis.run_dir")
-        for name in ("resolved_config.yaml", "overrides.yaml", "environment.json", "split", "training"):
-            src, dst = source / name, root / name
-            if src.is_dir():
-                shutil.copytree(src, dst, dirs_exist_ok=True)
-            elif src.is_file():
-                shutil.copyfile(src, dst)
-        if not (root / "run_manifest.json").exists():
-            write_json(root / "run_manifest.json", source_manifest)
+    if not reference.startswith("wandb://"):
+        raise ValueError("Post-training stages require analysis.checkpoint=wandb://<entity>/<project>/<artifact>:<version>")
+    import wandb
+    uri = reference.removeprefix("wandb://")
+    artifact = wandb.Api().artifact(uri, type="model")
+    pinned = f"{artifact.entity}/{artifact.project}/{artifact.name}"
+    cache = Path(cfg.analysis.cache_dir).resolve() / hashlib.sha256(pinned.encode()).hexdigest()[:20]
+    source = Path(artifact.download(root=str(cache)))
+    checkpoint = source / "best.pt"
+    if not checkpoint.is_file() or not (source / "run_manifest.json").is_file():
+        raise ValueError("This model artifact lacks best.pt or run metadata; use an artifact published by this workflow")
+    identity = {"artifact_uri": f"wandb://{pinned}", "checkpoint_sha256": sha256(checkpoint)}
+    source_manifest = read_json(source / "run_manifest.json")
+    root = Path(requested).resolve() if requested else Path(cfg.output_dir).resolve() / source_manifest["run_name"]
+    root.mkdir(parents=True, exist_ok=True)
+    if (root / "run_manifest.json").exists():
+        existing = read_json(root / "run_manifest.json")
+        if existing["run_id"] != source_manifest["run_id"]:
+            raise ValueError("analysis.run_dir belongs to another W&B run")
+        if existing.get("checkpoint_sha256") and existing["checkpoint_sha256"] != identity["checkpoint_sha256"]:
+            raise ValueError("This directory contains results for different weights; choose another analysis.run_dir")
+    for name in ("resolved_config.yaml", "overrides.yaml", "environment.json", "split", "training"):
+        src, dst = source / name, root / name
+        if src.is_dir():
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        elif src.is_file():
+            shutil.copyfile(src, dst)
+    if not (root / "run_manifest.json").exists():
+        write_json(root / "run_manifest.json", source_manifest)
     saved = OmegaConf.load(source / "resolved_config.yaml")
     cfg = _merge_source_config(cfg, saved)
     if cfg.model.backend != "yolo":
@@ -191,22 +173,14 @@ def resolve_analysis(cfg, section="evaluation"):
         raise ValueError("This analysis directory already contains results for different weights; choose another analysis.run_dir")
     manifest.update(identity)
     manifest["validation_split_sha256"] = split_hash(expected)
-    manifest["model_upload"] = "complete" if identity["artifact_uri"] else "local"
+    manifest["model_upload"] = "complete"
     write_json(root / "run_manifest.json", manifest)
     cfg.analysis.run_dir = str(root)
-    if cfg.analysis.thresholds_file:
-        thresholds = read_json(cfg.analysis.thresholds_file)
-        for key in ("checkpoint_sha256", "validation_split_sha256"):
-            if thresholds.get(key) != manifest[key]:
-                raise ValueError(f"Threshold file differs in {key}")
-        for key, value in (("imgsz", int(cfg.model.imgsz)), ("tile", cfg[section].tile),
-                           ("max_detections", int(cfg.evaluation.inference.max_detections))):
-            if thresholds.get(key) != value:
-                raise ValueError(f"Threshold file differs in {key}")
-        chosen = thresholds["selected_thresholds"]
-        cfg.evaluation.conf = cfg.diagnostic.conf = float(chosen["conf"])
-        cfg.evaluation.inference.nms_iou = float(chosen["nms_iou"])
-        cfg.evaluation.match_iou = cfg.diagnostic.match_iou = float(thresholds["metric_matching_iou"])
+    if OmegaConf.select(cfg, "analysis.thresholds_file"):
+        raise ValueError(
+            "analysis.thresholds_file is no longer applied implicitly; pass the chosen values "
+            "as explicit evaluation.* or diagnostic.* overrides"
+        )
     return cfg, root, checkpoint, expected
 
 
@@ -221,7 +195,9 @@ def prepare_analysis(cfg, expected):
 
 @contextmanager
 def analysis_stage(root, name, cfg):
-    variant = "tuned" if cfg.analysis.thresholds_file else "baseline"
+    variant = str(OmegaConf.select(cfg, "analysis.variant", default="baseline"))
+    if variant not in ("baseline", "tuned"):
+        raise ValueError("analysis.variant must be baseline or tuned")
     key = name if name == "tuning" else f"{name}/{variant}"
     path = root / key / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
     path.mkdir(parents=True)

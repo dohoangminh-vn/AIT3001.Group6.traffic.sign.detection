@@ -37,9 +37,10 @@ def _validate_config(cfg):
 
 def _map(model, data_yaml, cfg, nms_iou, output, confidence=0.001):
     result = model.val(
-        data=str(data_yaml), imgsz=int(cfg.model.imgsz), batch=int(cfg.tuning.batch_size),
+        data=str(data_yaml), imgsz=int(getattr(cfg.tuning, "imgsz", cfg.model.imgsz)), batch=int(cfg.tuning.batch_size),
         device=cfg.tuning.device, half=bool(cfg.tuning.amp) and str(cfg.tuning.device) != "cpu",
-        conf=confidence, iou=nms_iou, max_det=int(cfg.evaluation.inference.max_detections),
+        conf=confidence, iou=nms_iou,
+        max_det=int(getattr(cfg.tuning, "max_detections", cfg.evaluation.inference.max_detections)),
         tile=cfg.tuning.tile, plots=False, verbose=False, workers=0,
         project=str(output), name="native", exist_ok=True,
     )
@@ -80,10 +81,13 @@ def run_tuning(cfg):
                     if cached is None or key == "nms_iou":
                         cached = collect_predictions(model, data_yaml, cfg,
                                                      min(map(float, section["values"])) if key == "conf" else conf,
-                                                     iou, cfg.tuning)
+                                                     iou, cfg.tuning,
+                                                     getattr(cfg.tuning, "max_detections", cfg.evaluation.inference.max_detections))
                     records, names = cached
+                    # Threshold selection uses aggregate scores only; size-based
+                    # recall belongs to evaluation, not the tuning report.
                     scores, *_ = operating_metrics(records, names, conf, float(cfg.tuning.match_iou),
-                                                    cfg.evaluation.small_object_area_cutoffs_px2)
+                                                    [])
                 rows.append({"threshold": value, "conf": conf, "nms_iou": iou,
                              **scores, "selected": False})
             winner = max(rows, key=lambda row: (
@@ -100,8 +104,10 @@ def run_tuning(cfg):
         source = read_json(root / "run_manifest.json")
         result = {key: source[key] for key in ("run_name", "run_id", "artifact_uri", "checkpoint_sha256", "validation_split_sha256")}
         result.update({"selected_thresholds": best, "selection": reports,
-                       "metric_matching_iou": float(cfg.tuning.match_iou), "imgsz": int(cfg.model.imgsz),
-                       "tile": cfg.tuning.tile, "max_detections": int(cfg.evaluation.inference.max_detections)})
+                       "metric_matching_iou": float(cfg.tuning.match_iou),
+                       "imgsz": int(getattr(cfg.tuning, "imgsz", cfg.model.imgsz)),
+                       "tile": cfg.tuning.tile,
+                       "max_detections": int(getattr(cfg.tuning, "max_detections", cfg.evaluation.inference.max_detections))})
         write_json(output / "best_thresholds.json", result)
     print(f"Selected thresholds: conf={best['conf']}, NMS IoU={best['nms_iou']}")
     print(f"Tuning results: {output}")

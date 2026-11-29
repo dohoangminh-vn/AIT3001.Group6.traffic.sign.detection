@@ -433,7 +433,10 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
     ).hexdigest()
     preparation = split_manifest.get("preparation", {})
     from types import SimpleNamespace
-    inference = getattr(getattr(cfg, "evaluation", None), "inference", None) or SimpleNamespace(nms_iou=0.7, max_detections=300)
+    inference = SimpleNamespace(
+        nms_iou=float(getattr(cfg.diagnostic, "nms_iou", 0.7)),
+        max_detections=int(getattr(cfg.diagnostic, "max_detections", 300)),
+    )
     correct_remaining = int(getattr(cfg.diagnostic, "correct_samples", 30))
     if correct_remaining < 0:
         raise ValueError("diagnostic.correct_samples must be nonnegative")
@@ -479,7 +482,7 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
                 max_det=int(inference.max_detections),
                 batch=int(cfg.diagnostic.batch_size),
                 half=use_half,
-                imgsz=int(cfg.model.imgsz),
+                imgsz=int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
                 tile=cfg.diagnostic.tile,
                 device=cfg.diagnostic.device,
             )
@@ -548,7 +551,7 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             "max_detections": int(inference.max_detections),
             "device": str(cfg.diagnostic.device),
             "half_precision": use_half,
-            "imgsz": int(cfg.model.imgsz),
+            "imgsz": int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
             "tile": cfg.diagnostic.tile,
             "class_names": {str(key): value for key, value in names.items()},
             "data_csv_sha256": preparation.get("csv_sha256"),
