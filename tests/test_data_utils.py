@@ -4,13 +4,13 @@ from pathlib import Path
 import pytest
 
 from src.data_utils import (
+    audit_and_clean_coco,
     coco_bbox_to_yolo,
     coco_cat_to_yolo_cls,
     filter_coco_by_image_ids,
     split_by_street_id,
     yolo_bbox_to_coco,
     yolo_cls_to_coco_cat,
-    deduplicate_annotations,
 )
 
 
@@ -63,8 +63,6 @@ def test_split_has_zero_street_leakage():
         sub = filter_coco_by_image_ids(coco, ids)
         assert len({a["category_id"] for a in sub["annotations"]}) == 7, f"Thiếu lớp ở {sp}"
 
-    coco, n_removed = deduplicate_annotations(coco, iou_threshold=0.85)
-    print(f"Đã lọc {n_removed} nhãn trùng lặp (IoU > 0.85) -> còn {len(coco['annotations'])} annotations sạch.")
 
 def test_deduplicate_annotations():
     # Tái hiện đúng lỗi thực tế trên ảnh 10424.png (4 box đè lên nhau) + 1 box khác vị trí
@@ -79,6 +77,6 @@ def test_deduplicate_annotations():
             {"id": 5, "image_id": 10424, "category_id": 5, "bbox": [100, 100, 30, 30]},
         ],
     }
-    cleaned, removed = deduplicate_annotations(dummy, iou_threshold=0.85)
-    assert removed == 3
+    cleaned, rep = audit_and_clean_coco(dummy, same_iou=0.85)
+    assert rep["removed_same_cls"] == 3
     assert len(cleaned["annotations"]) == 2

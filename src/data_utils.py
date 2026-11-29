@@ -1,21 +1,12 @@
 import hashlib
 import json
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 import yaml
 from sklearn.model_selection import StratifiedGroupKFold
-
-CLASS_NAMES_ASCII = {
-    0: "Cam nguoc chieu",
-    1: "Cam dung va do",
-    2: "Cam re",
-    3: "Gioi han toc do",
-    4: "Cam con lai",
-    5: "Nguy hiem",
-    6: "Hieu lenh",
-}
 
 CLASS_NAMES_VI = {
     1: "Cấm ngược chiều",
@@ -25,6 +16,10 @@ CLASS_NAMES_VI = {
     5: "Cấm còn lại",
     6: "Nguy hiểm",
     7: "Hiệu lệnh",
+}
+CLASS_NAMES_ASCII = {
+    k - 1: unicodedata.normalize("NFKD", v.replace("đ", "d").replace("Đ", "D")).encode("ascii", "ignore").decode()
+    for k, v in CLASS_NAMES_VI.items()
 }
 
 
@@ -153,12 +148,6 @@ def audit_and_clean_coco(
     new_coco["annotations"] = cleaned
     report = {"removed_degenerate": n_degen, "removed_same_cls": n_same, "removed_cross_cls": n_cross, "conflicts": conflicts}
     return new_coco, report
-
-
-def deduplicate_annotations(coco_dict: Dict, iou_threshold: float = 0.85) -> Tuple[Dict, int]:
-    """Giữ tương thích ngược: lọc nhãn trùng cùng lớp > iou_threshold."""
-    cleaned, rep = audit_and_clean_coco(coco_dict, same_iou=iou_threshold, cross_iou=1.1, min_side=0.0)
-    return cleaned, rep["removed_same_cls"]
 
 
 def export_split_manifest(coco_dict: Dict, splits: Dict[str, Set[int]], out_path: Path, seed: int = 42) -> Dict:

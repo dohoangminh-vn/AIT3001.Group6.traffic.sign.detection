@@ -12,8 +12,8 @@ from PIL import Image
 from torchvision.transforms.functional import to_tensor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.data_utils import CLASS_NAMES_VI, load_config
-from src.frcnn_model import build_faster_rcnn
+from src.data_utils import CLASS_NAMES_VI
+from src.frcnn_model import load_frcnn_for_inference
 from src.tiling import crop_tile, horizontal_tile_offsets, merge_detections
 
 
@@ -49,40 +49,21 @@ def run_batch4_sahi(model, img_np: np.ndarray, device: torch.device, tile_size: 
 
 
 def main():
-    default_cfg = Path("configs/frcnn_baseline.yaml")
     parser = argparse.ArgumentParser(description="Suy luận Batch-4 SAHI 640x640 cho Faster R-CNN")
-    parser.add_argument("--config", type=Path, default=default_cfg)
-    parser.add_argument("--weights", type=Path, default=None)
-    parser.add_argument("--val-json", type=Path, default=None)
-    parser.add_argument("--img-dir", type=Path, default=None)
+    parser.add_argument("--config", type=Path, default=Path("configs/frcnn_baseline.yaml"))
     parser.add_argument("--merge", choices=["wbf", "nms"], default="wbf")
     parser.add_argument("--out-pred", type=Path, default=None)
-    parser.add_argument("--smoke", action="store_true")
     parser.add_argument("opts", nargs="*")
     args = parser.parse_intermixed_args()
 
-    cfg_pre = load_config(args.config, args.opts)
-    weights_path = args.weights or (Path(cfg_pre["weights"]) if cfg_pre.get("weights") else Path("runs/frcnn/frcnn_smoke/best.pth" if args.smoke else f"{cfg_pre['out_dir']}/best.pth"))
-    resolved_cfg = weights_path.parent / "resolved_config.yaml"
-    cfg = load_config(resolved_cfg, args.opts) if (args.config == default_cfg and resolved_cfg.is_file()) else cfg_pre
-
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model, cfg, device, weights_path = load_frcnn_for_inference(args.config, args.opts)
     use_amp = device.type == "cuda"
-    val_json = args.val_json or Path(cfg["val_json"])
-    img_dir = args.img_dir or Path(cfg["img_dir"])
-
-    model = build_faster_rcnn(
-        num_classes=cfg["num_classes"], backbone=cfg["backbone"], anchor_mode=cfg["anchor_mode"],
-        roi_size=cfg["roi_size"], loss_type=cfg["loss_type"],
-        min_size=400 if args.smoke else cfg["min_size"], max_size=800 if args.smoke else cfg["max_size"], pretrained=False,
-    ).to(device)
-    if weights_path.is_file():
-        model.load_state_dict(torch.load(weights_path, map_location=device, weights_only=True))
+    val_json, img_dir = Path(cfg["val_json"]), Path(cfg["img_dir"])
     model.eval()
     model.roi_heads.score_thresh = cfg["eval"]["conf_export"]
 
     coco_val = json.loads(val_json.read_text(encoding="utf-8"))
-    images = coco_val["images"][:2] if args.smoke else coco_val["images"]
+    images = coco_val["images"]
     anns_by_img = {}
     for a in coco_val["annotations"]:
         anns_by_img.setdefault(a["image_id"], []).append(a)
@@ -115,7 +96,7 @@ def main():
             vis_sample = (im, img_np, anns_by_img.get(im["id"], []), full_out, sahi_out)
 
     exp_name = weights_path.parent.name if weights_path.parent.name not in (".", "") else Path(cfg["out_dir"]).name
-    out_pred = args.out_pred or Path("outputs/preds") / ("frcnn_smoke_sahi_val.json" if args.smoke else f"{exp_name}_sahi_val.json")
+    out_pred = args.out_pred or Path("outputs/preds") / f"{exp_name}_sahi_val.json"
     out_pred.parent.mkdir(parents=True, exist_ok=True)
     out_pred.write_text(json.dumps(sahi_preds), encoding="utf-8")
 
@@ -126,8 +107,7 @@ def main():
     fps_path.parent.mkdir(parents=True, exist_ok=True)
     fps_path.write_text(json.dumps(fps_info, indent=2), encoding="utf-8")
 
-    print(f"Full-frame: {full_fps:.2f} FPS ({fps_info['full_ms']:.1f} ms/ảnh) | Batch-4 SAHI ({args.merge}): {sahi_fps:.2f} FPS ({fps_info['sahi_ms']:.1f} ms/ảnh)")
-    print(f"Đã xuất {len(sahi_preds)} dự đoán SAHI -> {out_pred.resolve()}")
+    print(f"Full {full_fps:.2f} FPS | SAHI({args.merge}) {sahi_fps:.2f} FPS | {len(sahi_preds)} preds -> {out_pred}")
 
     if vis_sample is not None:
         im, img_np, gts, full_out, sahi_out = vis_sample

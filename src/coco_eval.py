@@ -68,6 +68,28 @@ def evaluate_coco_predictions(
     }
 
 
+def _greedy_match(gts: List[Dict], ps: List[Dict], used_g: set, used_p: set, same_class: bool, iou_thresh: float) -> List:
+    """Ghép tham lam GT↔pred theo IoU giảm dần (hoà thì score cao trước); đánh dấu vào used_g/used_p."""
+    cands = []
+    for gi, g in enumerate(gts):
+        if gi in used_g:
+            continue
+        for pi, p in enumerate(ps):
+            if pi in used_p or (g["category_id"] == p["category_id"]) != same_class:
+                continue
+            iou = compute_iou_xywh(g["bbox"], p["bbox"])
+            if iou >= iou_thresh:
+                cands.append((iou, p["score"], gi, pi))
+    cands.sort(key=lambda x: (-x[0], -x[1]))
+    out = []
+    for _, _, gi, pi in cands:
+        if gi not in used_g and pi not in used_p:
+            used_g.add(gi)
+            used_p.add(pi)
+            out.append((gts[gi], ps[pi]))
+    return out
+
+
 def analyze_detection_errors(
     gt_dict: Dict,
     preds: List[Dict],
@@ -93,31 +115,10 @@ def analyze_detection_errors(
         used_g, used_p = set(), set()
         img_tp, img_miscls, img_fp = [], [], []
 
-        def match_pass(same_class: bool):
-            cands = []
-            for gi, g in enumerate(gts):
-                if gi in used_g:
-                    continue
-                for pi, p in enumerate(ps):
-                    if pi in used_p:
-                        continue
-                    if (g["category_id"] == p["category_id"]) != same_class:
-                        continue
-                    iou = compute_iou_xywh(g["bbox"], p["bbox"])
-                    if iou >= iou_thresh:
-                        cands.append((iou, p["score"], gi, pi))
-            cands.sort(key=lambda x: (-x[0], -x[1]))
-            out = []
-            for _, _, gi, pi in cands:
-                if gi not in used_g and pi not in used_p:
-                    used_g.add(gi); used_p.add(pi)
-                    out.append((gts[gi], ps[pi]))
-            return out
-
-        for g, p in match_pass(same_class=True):
+        for g, p in _greedy_match(gts, ps, used_g, used_p, True, iou_thresh):
             cm[g["category_id"], g["category_id"]] += 1
             img_tp.append(p)
-        for g, p in match_pass(same_class=False):
+        for g, p in _greedy_match(gts, ps, used_g, used_p, False, iou_thresh):
             cm[g["category_id"], p["category_id"]] += 1
             img_miscls.append((g, p))
         for pi, p in enumerate(ps):

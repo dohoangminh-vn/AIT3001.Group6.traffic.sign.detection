@@ -78,34 +78,31 @@ def merge_detections(
         order = torch.argsort(c_scores, descending=True)
         c_boxes, c_scores = c_boxes[order], c_scores[order]
 
-        clusters_boxes: List[torch.Tensor] = []
-        clusters_weights: List[float] = []
-        clusters_max_s: List[float] = []
+        c_buf = torch.empty_like(c_boxes)
+        c_weights: List[float] = []
+        c_max_s: List[float] = []
+        n_c = 0
 
         for b, s in zip(c_boxes, c_scores):
             s_val = float(s.item())
-            if not clusters_boxes:
-                clusters_boxes.append(b.clone())
-                clusters_weights.append(s_val)
-                clusters_max_s.append(s_val)
-                continue
-            stack_c = torch.stack(clusters_boxes)
-            ious = box_iou(b.unsqueeze(0), stack_c).squeeze(0)
-            best_idx = int(torch.argmax(ious).item())
-            if float(ious[best_idx].item()) >= iou_thr:
-                w_old = clusters_weights[best_idx]
-                w_new = w_old + s_val
-                clusters_boxes[best_idx] = (clusters_boxes[best_idx] * w_old + b * s_val) / max(w_new, 1e-6)
-                clusters_weights[best_idx] = w_new
-                clusters_max_s[best_idx] = max(clusters_max_s[best_idx], s_val)
-            else:
-                clusters_boxes.append(b.clone())
-                clusters_weights.append(s_val)
-                clusters_max_s.append(s_val)
+            if n_c > 0:
+                ious = box_iou(b.unsqueeze(0), c_buf[:n_c]).squeeze(0)
+                best_idx = int(torch.argmax(ious).item())
+                if float(ious[best_idx].item()) >= iou_thr:
+                    w_old = c_weights[best_idx]
+                    w_new = w_old + s_val
+                    c_buf[best_idx] = (c_buf[best_idx] * w_old + b * s_val) / max(w_new, 1e-6)
+                    c_weights[best_idx] = w_new
+                    c_max_s[best_idx] = max(c_max_s[best_idx], s_val)
+                    continue
+            c_buf[n_c] = b
+            c_weights.append(s_val)
+            c_max_s.append(s_val)
+            n_c += 1
 
-        out_boxes.append(torch.stack(clusters_boxes))
-        out_scores.append(torch.tensor(clusters_max_s, dtype=scores.dtype, device=boxes.device))
-        out_labels.append(torch.full((len(clusters_boxes),), cls_id, dtype=labels.dtype, device=boxes.device))
+        out_boxes.append(c_buf[:n_c])
+        out_scores.append(torch.tensor(c_max_s, dtype=scores.dtype, device=boxes.device))
+        out_labels.append(torch.full((n_c,), cls_id, dtype=labels.dtype, device=boxes.device))
 
     final_boxes = torch.cat(out_boxes, dim=0)
     final_scores = torch.cat(out_scores, dim=0)

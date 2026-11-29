@@ -1,7 +1,5 @@
 import argparse
 import json
-import os
-import subprocess
 import sys
 import time
 from collections import Counter
@@ -14,7 +12,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.coco_eval import evaluate_coco_predictions
-from src.data_utils import load_config
+from src.data_utils import filter_coco_by_image_ids, load_config
 from src.frcnn_dataset import TrafficSignCocoDataset, detection_collate_fn, get_train_transforms
 from src.frcnn_model import build_faster_rcnn
 
@@ -58,50 +56,18 @@ def export_coco_predictions(
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(preds), encoding="utf-8")
     fps = n_imgs / max(1e-6, t_infer)
-    ms_per_img = (t_infer / max(1, n_imgs)) * 1000.0
-    return preds, round(fps, 2), round(ms_per_img, 1)
-
-
-def _init_wandb(cfg: dict, out_dir: Path, smoke: bool, resume_id: str | None = None):
-    tr = cfg.get("tracking", {})
-    mode = "disabled" if smoke else tr.get("wandb_mode", "online")
-    if mode == "disabled":
-        return None
-    try:
-        import wandb
-        if mode == "online" and not os.environ.get("WANDB_API_KEY") and wandb.api.api_key is None:
-            mode = "offline"
-        return wandb.init(
-            project=tr.get("wandb_project", "Traffic Sign"),
-            entity=tr.get("wandb_entity"),
-            name=out_dir.name,
-            id=resume_id,
-            resume="allow" if resume_id else None,
-            config=cfg,
-            dir=str(out_dir),
-            mode=mode,
-        )
-    except Exception as exc:
-        print(f"[W&B] Bỏ qua W&B ({exc}), vẫn log đầy đủ ra TensorBoard.")
-        return None
+    return preds, round(fps, 2), round((t_infer / max(1, n_imgs)) * 1000.0, 1)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Huấn luyện Faster R-CNN (Two-Stage)")
     parser.add_argument("--config", type=Path, default=Path("configs/frcnn_baseline.yaml"))
     parser.add_argument("--smoke", action="store_true", help="Chạy thử nhanh trên CPU")
-    parser.add_argument("--default-anchors", action="store_true")
-    parser.add_argument("--epochs", type=int, default=None)
-    parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--resume", type=Path, default=None, help="Đường dẫn tới last.pth để chạy tiếp")
     parser.add_argument("opts", nargs="*", help="Ghi đè cấu hình dạng key=val")
     args = parser.parse_intermixed_args()
 
     cfg = load_config(args.config, args.opts)
-    if args.default_anchors: cfg["anchor_mode"] = "default"
-    if args.epochs is not None: cfg["epochs"] = args.epochs
-    if args.out_dir is not None: cfg["out_dir"] = str(args.out_dir)
-
     torch.manual_seed(cfg["seed"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
@@ -109,22 +75,14 @@ def main():
 
     if args.smoke:
         out_dir = Path("runs/frcnn/frcnn_smoke")
-        epochs = args.epochs or (cfg["epochs"] if any(o.startswith("epochs=") for o in args.opts) else 2)
+        epochs = cfg["epochs"] if any(o.startswith("epochs=") for o in args.opts) else 2
         batch_size, lr, num_workers = 2, 1e-3, 0
-        train_ds = TrafficSignCocoDataset(
-            cfg["train_json"], cfg["img_dir"], transforms=None, limit=4,
-            tiled=cfg["tiled"], copy_paste=cfg["copy_paste"], seed=cfg["seed"],
-        )
-        val_ds = TrafficSignCocoDataset(cfg["val_json"], cfg["img_dir"], transforms=None, limit=4)
+        train_ds = TrafficSignCocoDataset(cfg["train_json"], cfg["img_dir"], limit=4, tiled=cfg["tiled"], copy_paste=cfg["copy_paste"], seed=cfg["seed"])
+        val_ds = TrafficSignCocoDataset(cfg["val_json"], cfg["img_dir"], limit=4)
         val_gt_path = out_dir / "_smoke_val_gt.json"
-        raw_val = json.loads(Path(cfg["val_json"]).read_text(encoding="utf-8"))
-        keep_ids = {im["id"] for im in val_ds.images}
         out_dir.mkdir(parents=True, exist_ok=True)
-        val_gt_path.write_text(json.dumps({
-            "categories": raw_val["categories"],
-            "images": [im for im in raw_val["images"] if im["id"] in keep_ids],
-            "annotations": [a for a in raw_val["annotations"] if a["image_id"] in keep_ids],
-        }), encoding="utf-8")
+        raw_val = json.loads(Path(cfg["val_json"]).read_text(encoding="utf-8"))
+        val_gt_path.write_text(json.dumps(filter_coco_by_image_ids(raw_val, {im["id"] for im in val_ds.images})), encoding="utf-8")
         min_size, max_size, freeze_bb = (640, 640, True) if cfg["tiled"] else (400, 800, True)
     else:
         out_dir = Path(cfg["out_dir"])
@@ -134,7 +92,7 @@ def main():
             cfg["train_json"], cfg["img_dir"], transforms=get_train_transforms(),
             tiled=cfg["tiled"], neg_tile_ratio=cfg["neg_tile_ratio"], copy_paste=cfg["copy_paste"], seed=cfg["seed"],
         )
-        val_ds = TrafficSignCocoDataset(cfg["val_json"], cfg["img_dir"], transforms=None)
+        val_ds = TrafficSignCocoDataset(cfg["val_json"], cfg["img_dir"])
         val_gt_path = Path(cfg["val_json"])
         min_size, max_size, freeze_bb = cfg["min_size"], cfg["max_size"], False
 
@@ -166,31 +124,18 @@ def main():
     use_amp = device.type == "cuda"
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
 
-    start_epoch, best_map, resume_wandb_id = 1, -1.0, None
+    start_epoch, best_map = 1, -1.0
     if args.resume and args.resume.is_file():
         ckpt = torch.load(args.resume, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model"])
         optimizer.load_state_dict(ckpt["optimizer"])
         scheduler.load_state_dict(ckpt["scheduler"])
         scaler.load_state_dict(ckpt["scaler"])
-        start_epoch = ckpt["epoch"] + 1
-        best_map = ckpt.get("best_map", -1.0)
-        resume_wandb_id = ckpt.get("wandb_id")
-        print(f"Khôi phục checkpoint từ epoch {ckpt['epoch']} (best mAP@0.5:0.95={best_map:.4f})")
+        start_epoch, best_map = ckpt["epoch"] + 1, ckpt.get("best_map", -1.0)
 
-    try:
-        cfg["_git_commit"] = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
-    except Exception:
-        cfg["_git_commit"] = "unknown"
     (out_dir / "resolved_config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
-
     writer = SummaryWriter(log_dir=str(out_dir / "tb_logs"))
-    wb_run = _init_wandb(cfg, out_dir, args.smoke, resume_wandb_id)
-    if wb_run is not None and getattr(wb_run, "url", None):
-        print(f"[W&B] Dashboard: {wb_run.url}")
-
-    pred_name = "frcnn_smoke_val.json" if args.smoke else f"{out_dir.name}_val.json"
-    out_pred_path = Path("outputs/preds") / pred_name
+    out_pred_path = Path("outputs/preds") / ("frcnn_smoke_val.json" if args.smoke else f"{out_dir.name}_val.json")
     warmup_ep = 0 if args.smoke else cfg["warmup_epochs"]
     grad_accum = 1 if args.smoke else max(1, int(cfg.get("grad_accum", 1)))
     no_improve, last_epoch_ran = 0, start_epoch - 1
@@ -213,7 +158,6 @@ def main():
                 loss_dict = model(images, targets)
                 total_loss = sum(loss_dict.values())
             if not torch.isfinite(total_loss):
-                print(f"[WARN] Non-finite loss ở ep {epoch} step {step_idx}, bỏ qua batch.")
                 optimizer.zero_grad()
                 continue
             scaler.scale(total_loss / grad_accum).backward()
@@ -226,13 +170,10 @@ def main():
             for k, v in loss_dict.items():
                 loss_sums[k] = loss_sums.get(k, 0.0) + float(v.item())
             n_batches += 1
-            if step_idx % 400 == 0 or step_idx == total_steps:
-                print(f"  [Ep {epoch:02d}/{epochs:02d}] step {step_idx}/{total_steps} | loss={float(total_loss.item()):.3f} | {time.time()-t0:.0f}s", flush=True)
 
         avg_losses = {k: v / max(1, n_batches) for k, v in loss_sums.items()}
         avg_total = sum(avg_losses.values())
-
-        _, _, _ = export_coco_predictions(model, val_loader, device, out_pred_path, cfg["eval"]["conf_export"])
+        export_coco_predictions(model, val_loader, device, out_pred_path, cfg["eval"]["conf_export"])
         val_res = evaluate_coco_predictions(val_gt_path, out_pred_path)
         val_map = val_res["mAP@0.5:0.95"]
 
@@ -240,15 +181,12 @@ def main():
             scheduler.step(val_map) if sched_name == "plateau" else scheduler.step()
 
         cur_lr = optimizer.param_groups[-1]["lr"]
-        metrics = {
+        for k, v in {
             "train/total_loss": avg_total, **{f"train/{k}": v for k, v in avg_losses.items()},
             "train/lr": cur_lr, "val/mAP_50": val_res["mAP@0.5"],
             "val/mAP_50_95": val_map, "val/AP_small": val_res["AP_small"], "val/AR_100": val_res["AR@100"],
-        }
-        for k, v in metrics.items():
+        }.items():
             writer.add_scalar(k, v, epoch)
-        if wb_run is not None:
-            wb_run.log(metrics, step=epoch)
 
         print(f"Ep {epoch:02d}/{epochs:02d} ({time.time()-t0:.1f}s) | loss={avg_total:.3f} | "
               f"mAP50={val_res['mAP@0.5']:.4f} | mAP50-95={val_map:.4f} | AP_s={val_res['AP_small']:.4f} | lr={cur_lr:.2e}", flush=True)
@@ -261,34 +199,23 @@ def main():
 
         torch.save({
             "epoch": epoch, "model": model.state_dict(), "optimizer": optimizer.state_dict(),
-            "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
-            "best_map": best_map, "wandb_id": wb_run.id if wb_run else None,
+            "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(), "best_map": best_map,
         }, out_dir / "last.pth")
 
         if not args.smoke and no_improve >= cfg["patience"]:
-            print(f"Early stopping tại epoch {epoch} (không tăng mAP@0.5:0.95 trong {cfg['patience']} epochs).")
             break
 
-    # Chốt dự đoán & đo FPS chuẩn từ trọng số best.pth (tránh lấy nhầm epoch cuối)
     if (out_dir / "best.pth").is_file():
         model.load_state_dict(torch.load(out_dir / "best.pth", map_location=device, weights_only=True))
     _, best_fps, best_ms = export_coco_predictions(model, val_loader, device, out_pred_path, cfg["eval"]["conf_export"])
     best_res = evaluate_coco_predictions(val_gt_path, out_pred_path)
     summary = {
         "exp_name": out_dir.name, "epochs_ran": last_epoch_ran, "fps": best_fps, "ms_per_img": best_ms,
-        "git_commit": cfg.get("_git_commit"), "wandb_url": getattr(wb_run, "url", None),
         "best_val_metrics": {k: v for k, v in best_res.items() if k != "pr_curves"},
     }
     (out_dir / "metrics_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    if wb_run is not None:
-        wb_run.summary.update({
-            "best_mAP_50_95": best_res["mAP@0.5:0.95"], "best_mAP_50": best_res["mAP@0.5"],
-            "best_AP_small": best_res["AP_small"], "fps": best_fps,
-        })
-        wb_run.finish()
     writer.close()
-    print(f"Hoàn tất! Best mAP@0.5:0.95={best_res['mAP@0.5:0.95']:.4f} | FPS={best_fps} | Weights: {(out_dir / 'best.pth').resolve()}")
+    print(f"Best mAP@0.5:0.95={best_res['mAP@0.5:0.95']:.4f} | FPS={best_fps} | {out_dir / 'best.pth'}")
 
 
 if __name__ == "__main__":

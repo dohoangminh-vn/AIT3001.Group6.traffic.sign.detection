@@ -61,43 +61,45 @@ class TrafficSignCocoDataset(Dataset):
             self.images = self.images[:limit]
         self.anns_by_img = anns_by_img
 
-        # Lập chỉ mục các lát cắt (nếu tiled=True) — 0 MB tốn thêm ổ cứng
-        self.samples: List[Tuple[int, Optional[int]]] = []
-        if self.tiled:
-            pos_tiles, neg_tiles = [], []
-            for idx, im in enumerate(self.images):
-                w_img = im.get("width", 1622)
-                boxes_xyxy = [[a["bbox"][0], a["bbox"][1], a["bbox"][0] + a["bbox"][2], a["bbox"][1] + a["bbox"][3]] for a in anns_by_img[im["id"]]]
-                for x0 in horizontal_tile_offsets(w_img, tile_size):
-                    has_box = any(
-                        min(b[2], x0 + tile_size) - max(b[0], x0) >= 0.6 * max(1.0, b[2] - b[0])
-                        for b in boxes_xyxy
-                    )
-                    (pos_tiles if has_box else neg_tiles).append((idx, x0))
-            self.rng.shuffle(neg_tiles)
-            n_neg = min(len(neg_tiles), int(len(pos_tiles) * neg_tile_ratio / max(1e-6, 1.0 - neg_tile_ratio)))
-            self.samples = pos_tiles + neg_tiles[:n_neg]
-            self.rng.shuffle(self.samples)
-        else:
-            self.samples = [(idx, None) for idx in range(len(self.images))]
+        self.samples: List[Tuple[int, Optional[int]]] = (
+            self._build_tile_index(neg_tile_ratio) if tiled else [(idx, None) for idx in range(len(self.images))]
+        )
+        self.patch_bank: List[Tuple[np.ndarray, int]] = self._build_patch_bank(rare_classes) if copy_paste else []
 
-        # Kho patch lớp hiếm cho Copy-Paste (chỉ trích từ tập hiện tại, không rò rỉ val/test)
-        self.patch_bank: List[Tuple[np.ndarray, int]] = []
-        if self.copy_paste:
-            for im in self.images:
-                rare_anns = [a for a in anns_by_img[im["id"]] if a["category_id"] in rare_classes and 10 <= min(a["bbox"][2], a["bbox"][3]) <= 90]
-                if not rare_anns:
-                    continue
-                img_np = np.array(Image.open(self.img_dir / im["file_name"]).convert("RGB"))
-                for a in rare_anns:
-                    x, y, w, h = [int(round(v)) for v in a["bbox"]]
-                    crop = img_np[max(0, y):y + h, max(0, x):x + w]
-                    if crop.shape[0] >= 8 and crop.shape[1] >= 8:
-                        self.patch_bank.append((crop.copy(), int(a["category_id"])))
-                    if len(self.patch_bank) >= 250:
-                        break
-                if len(self.patch_bank) >= 250:
-                    break
+    def _build_tile_index(self, neg_tile_ratio: float) -> List[Tuple[int, int]]:
+        """Lập chỉ mục (ảnh, x0) cho lát cắt trên RAM — 0 MB tốn thêm ổ cứng; giữ neg_tile_ratio lát âm."""
+        pos_tiles, neg_tiles = [], []
+        for idx, im in enumerate(self.images):
+            w_img = im.get("width", 1622)
+            boxes_xyxy = [[a["bbox"][0], a["bbox"][1], a["bbox"][0] + a["bbox"][2], a["bbox"][1] + a["bbox"][3]] for a in self.anns_by_img[im["id"]]]
+            for x0 in horizontal_tile_offsets(w_img, self.tile_size):
+                has_box = any(
+                    min(b[2], x0 + self.tile_size) - max(b[0], x0) >= 0.6 * max(1.0, b[2] - b[0])
+                    for b in boxes_xyxy
+                )
+                (pos_tiles if has_box else neg_tiles).append((idx, x0))
+        self.rng.shuffle(neg_tiles)
+        n_neg = min(len(neg_tiles), int(len(pos_tiles) * neg_tile_ratio / max(1e-6, 1.0 - neg_tile_ratio)))
+        samples = pos_tiles + neg_tiles[:n_neg]
+        self.rng.shuffle(samples)
+        return samples
+
+    def _build_patch_bank(self, rare_classes: Tuple[int, ...], max_patches: int = 250) -> List[Tuple[np.ndarray, int]]:
+        """Kho patch lớp hiếm cho Copy-Paste (chỉ trích từ tập hiện tại, không rò rỉ val/test)."""
+        bank = []
+        for im in self.images:
+            rare_anns = [a for a in self.anns_by_img[im["id"]] if a["category_id"] in rare_classes and 10 <= min(a["bbox"][2], a["bbox"][3]) <= 90]
+            if not rare_anns:
+                continue
+            img_np = np.array(Image.open(self.img_dir / im["file_name"]).convert("RGB"))
+            for a in rare_anns:
+                x, y, w, h = [int(round(v)) for v in a["bbox"]]
+                crop = img_np[max(0, y):y + h, max(0, x):x + w]
+                if crop.shape[0] >= 8 and crop.shape[1] >= 8:
+                    bank.append((crop.copy(), int(a["category_id"])))
+                if len(bank) >= max_patches:
+                    return bank
+        return bank
 
     def _apply_copy_paste(self, img_np: np.ndarray, boxes: List[List[float]], labels: List[int]) -> Tuple[np.ndarray, List[List[float]], List[int]]:
         if not self.patch_bank or self.rng.random() > 0.45:

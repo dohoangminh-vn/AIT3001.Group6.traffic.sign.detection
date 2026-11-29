@@ -13,8 +13,8 @@ from PIL import Image
 from torchvision.transforms.functional import to_tensor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.data_utils import CLASS_NAMES_ASCII, load_config
-from src.frcnn_model import build_faster_rcnn
+from src.data_utils import CLASS_NAMES_ASCII
+from src.frcnn_model import load_frcnn_for_inference
 
 
 def run_feature_gradcam(model, img_path: Path, device: torch.device, out_img: Path) -> None:
@@ -70,7 +70,7 @@ def run_feature_gradcam(model, img_path: Path, device: torch.device, out_img: Pa
         ax.axis("off")
     out_img.parent.mkdir(parents=True, exist_ok=True)
     plt.tight_layout(); plt.savefig(out_img, dpi=180); plt.close()
-    print(f"Đã lưu FPN + RoI Grad-CAM -> {out_img.resolve()}")
+    print(f"Đã lưu {out_img}")
 
 
 @torch.no_grad()
@@ -101,42 +101,28 @@ def run_video_demo(model, frame_paths: list[Path], device: torch.device, out_mp4
         writer.write(bgr)
 
     writer.release()
-    print(f"Video demo ({len(frame_paths)} frames, avg {len(frame_paths)/max(1e-6,t_total):.2f} FPS) -> {out_mp4.resolve()}")
+    print(f"Video {len(frame_paths)} frames, {len(frame_paths)/max(1e-6,t_total):.2f} FPS -> {out_mp4}")
 
 
 def main():
-    default_cfg = Path("configs/frcnn_baseline.yaml")
     parser = argparse.ArgumentParser(description="Trực quan hóa FPN/Grad-CAM & Video Demo FPS")
     parser.add_argument("--mode", choices=["features", "video"], required=True)
-    parser.add_argument("--config", type=Path, default=default_cfg)
-    parser.add_argument("--weights", type=Path, default=None)
-    parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--config", type=Path, default=Path("configs/frcnn_baseline.yaml"))
     parser.add_argument("opts", nargs="*")
     args = parser.parse_intermixed_args()
 
-    cfg_pre = load_config(args.config, args.opts)
-    weights_path = args.weights or (Path(cfg_pre["weights"]) if cfg_pre.get("weights") else Path("runs/frcnn/frcnn_smoke/best.pth" if args.smoke else f"{cfg_pre['out_dir']}/best.pth"))
-    resolved_cfg = weights_path.parent / "resolved_config.yaml"
-    cfg = load_config(resolved_cfg, args.opts) if (args.config == default_cfg and resolved_cfg.is_file()) else cfg_pre
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-    model = build_faster_rcnn(
-        num_classes=cfg["num_classes"], backbone=cfg["backbone"], anchor_mode=cfg["anchor_mode"],
-        roi_size=cfg["roi_size"], loss_type=cfg["loss_type"],
-        min_size=400 if args.smoke else cfg["min_size"], max_size=800 if args.smoke else cfg["max_size"], pretrained=False,
-    ).to(device)
-    if weights_path.is_file():
-        model.load_state_dict(torch.load(weights_path, map_location=device, weights_only=True))
+    model, cfg, device, _ = load_frcnn_for_inference(args.config, args.opts)
 
     val_coco = json.loads(Path(cfg["val_json"]).read_text(encoding="utf-8"))
     img_dir = Path(cfg["img_dir"])
     if args.mode == "features":
-        best_im = max(val_coco["images"], key=lambda im: sum(1 for a in val_coco["annotations"] if a["image_id"] == im["id"]))
+        ann_counts = Counter(a["image_id"] for a in val_coco["annotations"])
+        best_im = max(val_coco["images"], key=lambda im: ann_counts[im["id"]])
         run_feature_gradcam(model, img_dir / best_im["file_name"], device, Path("outputs/eval/frcnn_fpn_and_gradcam.png"))
     else:
         top_street = Counter(im["street_id"] for im in val_coco["images"]).most_common(1)[0][0]
         frames = sorted([img_dir / im["file_name"] for im in val_coco["images"] if im["street_id"] == top_street], key=lambda p: int(p.stem))
-        run_video_demo(model, frames[:3] if args.smoke else frames[:60], device, Path("outputs/eval/demo_dashcam.mp4"))
+        run_video_demo(model, frames[:60], device, Path("outputs/eval/demo_dashcam.mp4"))
 
 
 if __name__ == "__main__":

@@ -52,7 +52,8 @@ def main():
     n_large = int((areas >= 96**2).sum())
 
     # Thống kê số box mỗi ảnh & IoU nội ảnh trước/sau làm sạch
-    boxes_per_img = np.array([sum(1 for a in anns if a["image_id"] == im["id"]) for im in images], dtype=float)
+    ann_counts = Counter(a["image_id"] for a in anns)
+    boxes_per_img = np.array([ann_counts[im["id"]] for im in images], dtype=float)
     cleaned_coco, audit_rep = audit_and_clean_coco(
         coco, cfg["data"]["dedup_iou"], cfg["data"]["conflict_iou"], cfg["data"]["min_box_side"]
     )
@@ -62,15 +63,6 @@ def main():
     cat_counts = Counter(a["category_id"] for a in anns)
     clean_cat_counts = Counter(a["category_id"] for a in cleaned_coco["annotations"])
     street_counts = Counter(im.get("street_id", -1) for im in images)
-
-    print("=" * 64)
-    print(f"Ảnh: {len(images)} | Box gốc: {len(anns)} | Box sạch: {len(cleaned_coco['annotations'])} | Lớp: {len(cats)}")
-    print(f"Box/ảnh: min={boxes_per_img.min():.0f}, mean={boxes_per_img.mean():.2f}, median={np.median(boxes_per_img):.0f}, std={boxes_per_img.std():.2f}, max={boxes_per_img.max():.0f}")
-    print(f"IoU nội ảnh (gốc):   min={min(raw_ious):.3f}, mean={np.mean(raw_ious):.4f}, max={max(raw_ious):.3f} | mean(max/ảnh)={np.mean(raw_max_ious):.4f}")
-    print(f"IoU nội ảnh (sạch):  min={min(clean_ious):.3f}, mean={np.mean(clean_ious):.4f}, max={max(clean_ious):.3f}")
-    print(f"Làm sạch: cùng lớp={audit_rep['removed_same_cls']} | xung đột khác lớp={audit_rep['removed_cross_cls']} | suy biến={audit_rep['removed_degenerate']}")
-    print(f"Small (<32^2): {n_small} ({n_small/len(anns)*100:.1f}%) | Median w×h: {np.median(widths):.1f}×{np.median(heights):.1f} | AR(h/w) p5-p95: [{np.percentile(ars, 5):.2f}, {np.percentile(ars, 95):.2f}]")
-    print("=" * 64)
 
     summary = {
         "num_images": len(images),
@@ -181,7 +173,7 @@ def main():
         for p in out_dir.glob("*.png"):
             shutil.copy2(p, rep_fig_dir / p.name)
 
-    print(f"Đã xuất 4 biểu đồ + eda_summary.json tại: {out_dir.resolve()}")
+    print(f"Đã xuất 4 biểu đồ + eda_summary.json tại {out_dir}")
 
 
 if __name__ == "__main__":

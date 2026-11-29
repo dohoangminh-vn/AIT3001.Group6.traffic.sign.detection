@@ -1,4 +1,5 @@
-from typing import Dict, Optional
+from pathlib import Path
+from typing import Dict, List, Optional
 
 import torch
 import torch.nn as nn
@@ -12,7 +13,9 @@ from torchvision.models.detection import (
 from torchvision.models.detection.faster_rcnn import FastRCNNConvFCHead, FastRCNNPredictor
 from torchvision.models.detection.roi_heads import RoIHeads
 from torchvision.models.detection.rpn import AnchorGenerator
-from torchvision.ops import MultiScaleRoIAlign
+from torchvision.ops import MultiScaleRoIAlign, generalized_box_iou_loss
+
+from src.data_utils import load_config
 
 
 def compute_cb_weights(
@@ -33,20 +36,7 @@ def compute_cb_weights(
 
 
 def giou_loss_boxes(pred_boxes: torch.Tensor, gt_boxes: torch.Tensor) -> torch.Tensor:
-    """Generalized IoU loss theo từng cặp box tương ứng [N, 4] (tự cài đặt)."""
-    ix1, iy1 = torch.maximum(pred_boxes[:, 0], gt_boxes[:, 0]), torch.maximum(pred_boxes[:, 1], gt_boxes[:, 1])
-    ix2, iy2 = torch.minimum(pred_boxes[:, 2], gt_boxes[:, 2]), torch.minimum(pred_boxes[:, 3], gt_boxes[:, 3])
-    inter = (ix2 - ix1).clamp(min=0) * (iy2 - iy1).clamp(min=0)
-
-    area_p = (pred_boxes[:, 2] - pred_boxes[:, 0]).clamp(min=0) * (pred_boxes[:, 3] - pred_boxes[:, 1]).clamp(min=0)
-    area_g = (gt_boxes[:, 2] - gt_boxes[:, 0]).clamp(min=0) * (gt_boxes[:, 3] - gt_boxes[:, 1]).clamp(min=0)
-    union = (area_p + area_g - inter).clamp(min=1e-7)
-    iou = inter / union
-
-    cx1, cy1 = torch.minimum(pred_boxes[:, 0], gt_boxes[:, 0]), torch.minimum(pred_boxes[:, 1], gt_boxes[:, 1])
-    cx2, cy2 = torch.maximum(pred_boxes[:, 2], gt_boxes[:, 2]), torch.maximum(pred_boxes[:, 3], gt_boxes[:, 3])
-    c_area = ((cx2 - cx1).clamp(min=0) * (cy2 - cy1).clamp(min=0)).clamp(min=1e-7)
-    return 1.0 - (iou - (c_area - union) / c_area)
+    return generalized_box_iou_loss(pred_boxes, gt_boxes, reduction="none")
 
 
 class FocalRoIHeads(RoIHeads):
@@ -125,7 +115,6 @@ def build_faster_rcnn(
     num_classes: int = 8,
     backbone: str = "resnet50",
     anchor_mode: str = "small_sign_ar",
-    small_anchors: Optional[bool] = None,
     roi_size: int = 14,
     loss_type: str = "cb_focal",
     focal_gamma: float = 2.0,
@@ -137,9 +126,6 @@ def build_faster_rcnn(
     pretrained: bool = True,
 ):
     """Khởi tạo Faster R-CNN tùy biến cho biển báo nhỏ Việt Nam."""
-    if small_anchors is not None:
-        anchor_mode = "small" if small_anchors else "default"
-
     if backbone == "mobilenet_v3":
         weights = FasterRCNN_MobileNet_V3_Large_FPN_Weights.DEFAULT if pretrained else None
         model = fasterrcnn_mobilenet_v3_large_fpn(weights=weights, weights_backbone=None)
@@ -182,3 +168,20 @@ def build_faster_rcnn(
         for p in model.backbone.parameters():
             p.requires_grad = False
     return model
+
+
+def load_frcnn_for_inference(config_path: Path, opts: List[str], default_cfg: Path = Path("configs/frcnn_baseline.yaml")):
+    """Đọc config (ưu tiên resolved_config.yaml cạnh weights), dựng model và nạp trọng số."""
+    cfg_pre = load_config(config_path, opts)
+    weights_path = Path(cfg_pre.get("weights") or f"{cfg_pre['out_dir']}/best.pth")
+    resolved_cfg = weights_path.parent / "resolved_config.yaml"
+    cfg = load_config(resolved_cfg, opts) if (config_path == default_cfg and resolved_cfg.is_file()) else cfg_pre
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = build_faster_rcnn(
+        num_classes=cfg["num_classes"], backbone=cfg["backbone"], anchor_mode=cfg["anchor_mode"],
+        roi_size=cfg["roi_size"], loss_type=cfg["loss_type"],
+        min_size=cfg["min_size"], max_size=cfg["max_size"], pretrained=False,
+    ).to(device)
+    if weights_path.is_file():
+        model.load_state_dict(torch.load(weights_path, map_location=device, weights_only=True))
+    return model, cfg, device, weights_path

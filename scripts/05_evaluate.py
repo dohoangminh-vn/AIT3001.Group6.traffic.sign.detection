@@ -101,8 +101,7 @@ def main():
         pred_items.insert(0, ("Oracle_SanityCheck", oracle_path))
 
     if not pred_items:
-        print("Hãy truyền ít nhất 1 file qua --preds ten=path.json hoặc --check-oracle")
-        return
+        parser.error("Cần ít nhất 1 file qua --preds ten=path.json hoặc --check-oracle")
 
     rows, results_map = [], {}
     for name, ppath in pred_items:
@@ -122,7 +121,6 @@ def main():
             plot_confusion_matrix(err["confusion_matrix"], name, args.out_dir / f"{name}_confusion_matrix.png")
 
     df = pd.DataFrame(rows)
-    print("\n=== BẢNG SO SÁNH CHUẨN COCO & PHÂN TÍCH LỖI 4 NHÓM ===")
     print(df.to_string(index=False))
     df.to_csv(args.out_dir / "comparison_table.csv", index=False)
     (args.out_dir / "detailed_metrics.json").write_text(json.dumps(results_map, ensure_ascii=False, indent=2), encoding="utf-8")

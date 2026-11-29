@@ -3,7 +3,6 @@ seed: 42
 
 data:
   raw_dir: data/za_traffic_2020/traffic_train
-  public_test_dir: data/za_traffic_2020/traffic_public_test
   processed_dir: data/processed
   coco_dir: data/processed/coco
   yolo_dir: data/processed/yolo
@@ -17,13 +16,4 @@ data:
 
 eval:
   conf_export: 0.001
-  diag_conf: 0.25
-  iou_match: 0.50
-
-tracking:
-  wandb_project: Traffic Sign
-  wandb_entity: ducholmes-vietnam-national-university-hanoi
-  wandb_mode: online      # online | offline | disabled
-  tensorboard: true
-  checkpoint_every: 3
 
