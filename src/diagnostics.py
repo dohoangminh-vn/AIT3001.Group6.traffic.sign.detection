@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import math
+import multiprocessing
 import random
 import re
 import tempfile
@@ -406,6 +407,103 @@ def run_diagnostics(cfg):
     return _run_diagnostics(cfg)
 
 
+def _diagnostic_device_ids(value):
+    """Normalize diagnostic.device into GPU IDs or a single CPU device."""
+    from omegaconf import OmegaConf
+    if OmegaConf.is_list(value):
+        raw = OmegaConf.to_container(value, resolve=True)
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        text = str(value).strip()
+        if text.lower() in {"cpu", "mps"}:
+            return [text.lower()]
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        raw = text.split(",")
+    devices = []
+    for item in raw:
+        device = str(item).strip().lower()
+        if device.startswith("cuda:"):
+            device = device.split(":", 1)[1]
+        if not device.isdigit():
+            raise ValueError("Multi-GPU diagnostics require diagnostic.device as GPU IDs, e.g. [0,1]")
+        if device not in devices:
+            devices.append(device)
+    if not devices:
+        raise ValueError("diagnostic.device must select at least one GPU")
+    return devices
+
+
+def _diagnostic_prediction_worker(checkpoint, image_paths, output_path, device, batch_size,
+                                  imgsz, confidence, nms_iou, max_detections, amp, tile):
+    """Predict one diagnostic image shard and return CPU-only boxes."""
+    from ultralytics import YOLO, settings
+
+    settings.update({"wandb": False})
+    model = YOLO(checkpoint)
+    results = model.predict(
+        source=image_paths, stream=True, save=False, verbose=False,
+        conf=float(confidence), iou=float(nms_iou), max_det=int(max_detections),
+        batch=int(batch_size), half=bool(amp), imgsz=int(imgsz), tile=tile,
+        device=int(device), workers=0,
+    )
+    rows = []
+    for image_path, result in zip(image_paths, results, strict=True):
+        rows.append({"image": str(Path(image_path).resolve()), "predictions": _read_predictions(result)})
+    Path(output_path).write_text(json.dumps(rows), encoding="utf-8")
+
+
+def _predict_diagnostic_shards(checkpoint, image_paths, cfg, devices):
+    """Run inference on all selected GPUs, then merge image predictions on CPU."""
+    total_batch = int(cfg.diagnostic.batch_size)
+    batch_per_gpu = max(1, math.ceil(total_batch / len(devices)))
+    shards = [image_paths[index::len(devices)] for index in range(len(devices))]
+    predictions_by_image = {}
+    with tempfile.TemporaryDirectory(prefix="traffic-sign-diagnostic-multi-gpu-") as temporary:
+        context = multiprocessing.get_context("spawn")
+        processes = []
+        for device, shard in zip(devices, shards, strict=True):
+            if not shard:
+                continue
+            output_path = str(Path(temporary) / f"predictions-gpu-{device}.json")
+            process = context.Process(
+                target=_diagnostic_prediction_worker,
+                args=(str(checkpoint), [str(path.resolve()) for path in shard], output_path,
+                      device, batch_per_gpu,
+                      int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
+                      float(cfg.diagnostic.conf), float(cfg.diagnostic.nms_iou),
+                      int(cfg.diagnostic.max_detections), bool(cfg.diagnostic.amp),
+                      cfg.diagnostic.tile),
+                name=f"diagnostic-gpu-{device}",
+            )
+            process.start()
+            processes.append((device, process, output_path))
+
+        try:
+            for _, process, _ in processes:
+                process.join()
+        finally:
+            for _, process, _ in processes:
+                if process.is_alive():
+                    process.terminate()
+                process.join()
+        failed = [(device, process.exitcode) for device, process, _ in processes if process.exitcode]
+        if failed:
+            details = ", ".join(f"GPU {device}: exit code {code}" for device, code in failed)
+            raise RuntimeError(f"Multi-GPU diagnostic worker failed ({details}); see worker traceback above")
+
+        for _, _, output_path in processes:
+            for row in json.loads(Path(output_path).read_text(encoding="utf-8")):
+                predictions_by_image[row["image"]] = row["predictions"]
+
+    if len(predictions_by_image) != len(image_paths):
+        raise RuntimeError(
+            f"Received {len(predictions_by_image)} predictions for {len(image_paths)} diagnostic images"
+        )
+    return predictions_by_image
+
+
 def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None):
     """Run predictions over the prepared validation split and write a report."""
     reference = cfg.diagnostic.checkpoint
@@ -415,7 +513,8 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
         )
     confidence = float(cfg.diagnostic.conf)
     match_iou = float(cfg.diagnostic.match_iou)
-    use_half = bool(cfg.diagnostic.amp) and not str(cfg.diagnostic.device).lower().startswith("cpu")
+    devices = _diagnostic_device_ids(cfg.diagnostic.device)
+    use_half = bool(cfg.diagnostic.amp) and devices[0] not in {"cpu", "mps"}
     if not 0.0 <= confidence <= 1.0:
         raise ValueError("diagnostic.conf must be between 0 and 1")
     if not 0.0 < match_iou <= 1.0:
@@ -450,7 +549,28 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
     output_root = Path(cfg.output_dir).expanduser().resolve()
     with tempfile.TemporaryDirectory(prefix="traffic-sign-diagnose-") as temporary:
         checkpoint_path = checkpoint or resolve_diagnostic_checkpoint(reference, temporary)
-        model = YOLO(str(checkpoint_path))
+        if len(devices) > 1:
+            predictions_by_image = _predict_diagnostic_shards(checkpoint_path, image_paths, cfg, devices)
+            prediction_items = ((path, predictions_by_image[str(path.resolve())]) for path in image_paths)
+        else:
+            model = YOLO(str(checkpoint_path))
+            device = devices[0]
+            prediction_stream = model.predict(
+                source=[str(path) for path in image_paths],
+                stream=True,
+                save=False,
+                verbose=False,
+                conf=confidence,
+                iou=float(inference.nms_iou),
+                max_det=int(inference.max_detections),
+                batch=int(cfg.diagnostic.batch_size),
+                half=use_half,
+                imgsz=int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
+                tile=cfg.diagnostic.tile,
+                device=int(device) if device.isdigit() else device,
+            )
+            prediction_items = ((path, _read_predictions(result)) for path, result in
+                                zip(image_paths, prediction_stream, strict=True))
         output_dir = destination or _new_output_dir(output_root, str(reference))
         (output_dir / "images").mkdir(exist_ok=True)
         image_summary_path = output_dir / "image_summary.csv"
@@ -472,28 +592,13 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             summary_writer.writeheader()
             errors_writer.writeheader()
 
-            prediction_stream = model.predict(
-                source=[str(path) for path in image_paths],
-                stream=True,
-                save=False,
-                verbose=False,
-                conf=confidence,
-                iou=float(inference.nms_iou),
-                max_det=int(inference.max_detections),
-                batch=int(cfg.diagnostic.batch_size),
-                half=use_half,
-                imgsz=int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
-                tile=cfg.diagnostic.tile,
-                device=cfg.diagnostic.device,
-            )
             processed = 0
-            for image_path, result in zip(image_paths, prediction_stream, strict=True):
+            for image_path, predictions in prediction_items:
                 with Image.open(image_path) as opened:
                     width, height = opened.size
                 ground_truths = _read_ground_truth(
                     label_dir / f"{image_path.stem}.txt", width, height
                 )
-                predictions = _read_predictions(result)
                 matching = match_detections(ground_truths, predictions, match_iou)
                 records = _error_records(
                     image_path.name, ground_truths, predictions, matching, names
@@ -549,7 +654,7 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             "matching_iou_threshold": match_iou,
             "nms_iou_threshold": float(inference.nms_iou),
             "max_detections": int(inference.max_detections),
-            "device": str(cfg.diagnostic.device),
+            "device": ",".join(devices),
             "half_precision": use_half,
             "imgsz": int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
             "tile": cfg.diagnostic.tile,

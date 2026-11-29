@@ -81,7 +81,7 @@ def _multi_gpu_prediction_worker(checkpoint, image_paths, output_path, device, b
         source=image_paths, stream=True, save=False, verbose=False,
         imgsz=int(imgsz), conf=float(confidence), iou=float(nms_iou),
         max_det=int(max_detections), batch=int(batch_size), device=int(device),
-        half=bool(amp), tile=bool(tile), workers=0,
+        half=bool(amp), tile=tile, workers=0,
     )
     rows = []
     for image_path, result in zip(image_paths, results, strict=True):
@@ -112,7 +112,7 @@ def collect_predictions_multi_gpu(checkpoint, data_yaml, cfg, confidence, nms_io
                 args=(str(checkpoint), [str(path.resolve()) for path in shard], output_path,
                       device, batch_size, int(getattr(section, "imgsz", cfg.model.imgsz)),
                       confidence, nms_iou, max_detections,
-                      bool(section.amp) and str(device) != "cpu", bool(section.tile)),
+                      bool(section.amp) and str(device) != "cpu", section.tile),
                 name=f"evaluate-gpu-{device}",
             )
             process.start()
