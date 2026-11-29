@@ -48,6 +48,12 @@ def split_hash(split):
     return hashlib.sha256(json.dumps(split["splits"]["val"], separators=(",", ":")).encode()).hexdigest()
 
 
+def analysis_manifest_path(root, cfg):
+    """Return the manifest dedicated to the current post-training stage."""
+    name = OmegaConf.select(cfg, "analysis.manifest_name", default="run_manifest.json")
+    return Path(root) / str(name)
+
+
 def task_overrides():
     from hydra.core.hydra_config import HydraConfig
     return list(HydraConfig.get().overrides.task) if HydraConfig.initialized() else []
@@ -137,6 +143,15 @@ def resolve_analysis(cfg, section="evaluation"):
     reference = str(reference)
     if not reference.startswith("wandb://"):
         raise ValueError("Post-training stages require analysis.checkpoint=wandb://<entity>/<project>/<artifact>:<version>")
+    manifest_names = {
+        "evaluation": "evaluate_run_manifest.json",
+        "tuning": "tune_run_manifest.json",
+        "diagnostic": "diagnostic_run_manifest.json",
+    }
+    OmegaConf.update(
+        cfg, "analysis.manifest_name",
+        manifest_names.get(section, "analysis_run_manifest.json"), force_add=True,
+    )
     import wandb
     uri = reference.removeprefix("wandb://")
     artifact = wandb.Api().artifact(uri, type="model")
@@ -170,8 +185,8 @@ def resolve_analysis(cfg, section="evaluation"):
     run_name = str(source_manifest.get("run_name") or requested and Path(requested).name or artifact_base)
     root = Path(requested).resolve() if requested else Path(cfg.output_dir).resolve() / run_name
     root.mkdir(parents=True, exist_ok=True)
-    manifest_path = root / "run_manifest.json"
-    if (root / "run_manifest.json").exists():
+    manifest_path = analysis_manifest_path(root, cfg)
+    if manifest_path.exists():
         existing = read_json(manifest_path)
         if existing.get("run_id") and existing["run_id"] != run_id:
             raise ValueError("analysis.run_dir belongs to another W&B run")
@@ -236,7 +251,7 @@ def prepare_analysis(cfg, expected):
     (root / "split").mkdir(parents=True, exist_ok=True)
     for name in ("split.json", "train.txt", "val.txt"):
         shutil.copyfile(Path(data_yaml).parent / name, root / "split" / name)
-    manifest_path = root / "run_manifest.json"
+    manifest_path = analysis_manifest_path(root, cfg)
     manifest = read_json(manifest_path)
     manifest["validation_split_sha256"] = split_hash(actual)
     write_json(manifest_path, manifest)
@@ -252,7 +267,7 @@ def analysis_stage(root, name, cfg):
     path = root / key / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
     path.mkdir(parents=True)
     OmegaConf.save(cfg, path / "config.yaml", resolve=True)
-    manifest_path = root / "run_manifest.json"
+    manifest_path = analysis_manifest_path(root, cfg)
 
     def record(status, error=None):
         manifest = read_json(manifest_path)

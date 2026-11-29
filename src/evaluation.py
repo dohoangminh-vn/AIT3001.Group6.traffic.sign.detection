@@ -4,7 +4,7 @@ import csv
 from collections import Counter
 from pathlib import Path
 
-from src.analysis import analysis_stage, prepare_analysis, read_json, resolve_analysis, write_csv, write_json
+from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, write_csv, write_json
 from src.diagnostics import _load_dataset, _read_ground_truth, _read_predictions, match_detections
 
 
@@ -200,7 +200,7 @@ def run_evaluation(cfg):
                                  cfg.evaluation.small_object_area_cutoffs_px2,
                                  recall_small=cumulative_small_recall(
                                      gt_matches, cfg.evaluation.small_object_area_cutoffs_px2))
-        source = read_json(root / "run_manifest.json")
+        source = read_json(analysis_manifest_path(root, cfg))
         summary = {"run_name": source["run_name"], "artifact_uri": source["artifact_uri"],
                    "source_run_id": source["run_id"], "source_wandb_url": source.get("wandb_url"),
                    "checkpoint_sha256": source["checkpoint_sha256"], "validation_split_sha256": source["validation_split_sha256"],

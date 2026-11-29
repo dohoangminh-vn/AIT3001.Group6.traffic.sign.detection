@@ -390,7 +390,7 @@ def _new_output_dir(output_root, checkpoint_reference):
 def run_diagnostics(cfg):
     from omegaconf import OmegaConf
     if OmegaConf.is_config(cfg) and (cfg.analysis.checkpoint or cfg.analysis.run_dir):
-        from src.analysis import analysis_stage, prepare_analysis, read_json, resolve_analysis, write_json
+        from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, write_json
         cfg, root, checkpoint, expected = resolve_analysis(cfg, "diagnostic")
         with analysis_stage(root, "diagnostics", cfg) as output:
             data_yaml = prepare_analysis(cfg, expected)
@@ -399,7 +399,7 @@ def run_diagnostics(cfg):
             settings.update({"wandb": False})
             _run_diagnostics(cfg, data_yaml, output, checkpoint)
             report = read_json(output / "report.json")
-            source = read_json(root / "run_manifest.json")
+            source = read_json(analysis_manifest_path(root, cfg))
             report.update({key: source[key] for key in ("run_name", "artifact_uri", "checkpoint_sha256")})
             write_json(output / "report.json", report)
         return output

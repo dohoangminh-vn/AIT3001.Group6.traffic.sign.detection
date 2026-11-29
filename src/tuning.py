@@ -1,7 +1,7 @@
 """Validation-only inference threshold tuning for W&B YOLO runs."""
 
 import math
-from src.analysis import analysis_stage, prepare_analysis, read_json, resolve_analysis, write_csv, write_json
+from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, write_csv, write_json
 from src.evaluation import collect_predictions, operating_metrics
 
 METRICS = {"map50_95", "map50", "f1", "precision", "recall"}
@@ -101,7 +101,7 @@ def run_tuning(cfg):
             write_csv(output / f"{key}_results.csv", rows)
             if section.metric.startswith("map") and key == "conf":
                 print("Note: selecting confidence by mAP can remove low-confidence detections and reduce recall.")
-        source = read_json(root / "run_manifest.json")
+        source = read_json(analysis_manifest_path(root, cfg))
         result = {key: source[key] for key in ("run_name", "run_id", "artifact_uri", "checkpoint_sha256", "validation_split_sha256")}
         result.update({"selected_thresholds": best, "selection": reports,
                        "metric_matching_iou": float(cfg.tuning.match_iou),
