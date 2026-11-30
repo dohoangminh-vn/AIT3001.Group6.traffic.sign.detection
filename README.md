@@ -2,7 +2,7 @@
 
 Hydra configures YOLOv8s/m/l and the optional Faster R-CNN baseline on ZA Traffic 2020. Each backend owns its training loop. GPU work runs on Kaggle; download a named report ZIP to view locally without Python or the dataset.
 
-Use Python 3.10–3.13. The complete workflow is in [notebooks/kaggle_pipeline.ipynb](notebooks/kaggle_pipeline.ipynb). Push your implementation before cloning on Kaggle, enable Internet and a GPU, and grant access to the WANDB_API_KEY Kaggle Secret. Never save keys in YAML or Git.
+Use Python 3.10–3.13. The complete YOLO workflow is in [notebooks/kaggle_pipeline.ipynb](notebooks/kaggle_pipeline.ipynb); the separate Faster R-CNN training notebook is [notebooks/kaggle_fasterrcnn_training.ipynb](notebooks/kaggle_fasterrcnn_training.ipynb). Push your implementation before cloning on Kaggle, enable Internet and a GPU, and grant access to the WANDB_API_KEY Kaggle Secret. Never save keys in YAML or Git.
 
 ```bash
 python -m pip install -r requirements.txt
@@ -44,6 +44,48 @@ Recipes are yolov8 (s), yolov8m and yolov8l. Batch 16 is a starting point, not a
 Each unique run saves resolved config, overrides, split snapshots, package/GPU/Git metadata and run_manifest.json. Training retains validation for best selection and early stopping. **Separate small-object evaluation no longer runs inside the YOLO training process.**
 
 At completion, the workflow publishes best.pt and run context together in the W&B model collection run_<id>_model, waits for upload, and prints its immutable versioned URI. Use that printed URI: native Ultralytics may also have published a weights-only version in the collection. Model blobs are managed by W&B; report ZIPs exclude weights.
+
+## Faster R-CNN baseline and analysis
+
+Train the Torchvision ResNet-50 FPN V2 baseline with the same street split and W&B tracking:
+
+```bash
+python train.py \
+  model=fasterrcnn \
+  data.root=/kaggle/input/<dataset>/za_traffic_2020 \
+  data.prepared_dir=/kaggle/working/prepared_traffic_signs \
+  output_dir=/kaggle/working/traffic_sign_runs \
+  tracking.name=baseline-fasterrcnn \
+  tracking.mode=online
+```
+
+The run logs validation AP50 and AP50:95, saves the best checkpoint and small-object metrics, and publishes a version-pinned model artifact with its resolved config and split provenance. Use the artifact URI printed at the end of training:
+
+```bash
+python evaluate.py \
+  analysis.checkpoint=wandb://<entity>/<project>/run_<id>_model:vN \
+  analysis.run_dir=/kaggle/working/traffic_sign_runs/<run-name> \
+  data.root=/kaggle/input/<dataset>/za_traffic_2020 \
+  data.prepared_dir=/kaggle/working/prepared_traffic_signs \
+  evaluation.batch_size=1 \
+  evaluation.device=0
+
+python tune.py \
+  analysis.checkpoint=wandb://<entity>/<project>/run_<id>_model:vN \
+  analysis.run_dir=/kaggle/working/traffic_sign_runs/<run-name> \
+  data.root=/kaggle/input/<dataset>/za_traffic_2020 \
+  data.prepared_dir=/kaggle/working/prepared_traffic_signs
+
+python diagnose.py \
+  analysis.checkpoint=wandb://<entity>/<project>/run_<id>_model:vN \
+  analysis.run_dir=/kaggle/working/traffic_sign_runs/<run-name> \
+  data.root=/kaggle/input/<dataset>/za_traffic_2020 \
+  data.prepared_dir=/kaggle/working/prepared_traffic_signs \
+  diagnostic.batch_size=1 \
+  diagnostic.device=0
+```
+
+Faster R-CNN analysis uses COCO AP50/AP50:95, per-class AP, operating metrics, small-object metrics, confidence/NMS threshold tuning, and the shared image-level error gallery. Its post-training stages accept one device (`0` or `cpu`) at a time. Tuning uses validation data and is not an independent test result. `predict.py` can save still-image predictions for the unlabeled public-test images; it does not produce AP metrics.
 
 ## Evaluate from W&B in a fresh process
 

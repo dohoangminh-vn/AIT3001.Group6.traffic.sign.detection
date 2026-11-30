@@ -93,7 +93,7 @@ def initialize_run(directory, cfg, run):
     })
 
 
-def publish_best(directory, checkpoint, run, online=True):
+def publish_best(directory, checkpoint, run, online=True, metadata=None):
     """Publish weights and their context together; wait before advertising the URI."""
     import wandb
     directory = Path(directory)
@@ -101,13 +101,16 @@ def publish_best(directory, checkpoint, run, online=True):
     manifest["stages"]["training"] = {"status": "complete"}
     manifest["model_upload"] = "pending" if online else "offline"
     write_json(directory / "run_manifest.json", manifest)
-    artifact = wandb.Artifact(f"run_{run.id}_model", type="model")
+    artifact = wandb.Artifact(f"run_{run.id}_model", type="model", metadata=metadata or {})
     artifact.add_file(str(checkpoint), name="best.pt")
     for name in ("run_manifest.json", "resolved_config.yaml", "overrides.yaml", "environment.json"):
         artifact.add_file(str(directory / name), name=name)
     artifact.add_dir(str(directory / "split"), name="split")
     if (directory / "results.csv").is_file():
         artifact.add_file(str(directory / "results.csv"), name="training/results.csv")
+    if (directory / "small_object_metrics.csv").is_file():
+        artifact.add_file(str(directory / "small_object_metrics.csv"),
+                          name="training/small_object_metrics.csv")
     logged = run.log_artifact(artifact, aliases=["best"])
     if online:
         logged.wait()
@@ -119,8 +122,8 @@ def publish_best(directory, checkpoint, run, online=True):
 
 def _merge_source_config(cfg, saved):
     result = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
-    # Recover only data/split provenance from training. Each post-training
-    # stage keeps its own runtime settings from the current config/CLI.
+    # Restore the trained model recipe and data/split identity, while keeping
+    # mount paths and task-specific evaluation settings from the current CLI.
     if "data" in saved:
         runtime_root = result.data.root
         runtime_prepared = result.data.prepared_dir
@@ -129,8 +132,17 @@ def _merge_source_config(cfg, saved):
         result.data.prepared_dir = runtime_prepared
     if "seed" in saved:
         result.seed = saved.seed
-    if OmegaConf.select(saved, "model.backend") is not None:
-        result.model.backend = saved.model.backend
+    if "model" in saved:
+        result.model = OmegaConf.create(OmegaConf.to_container(saved.model, resolve=True))
+        saved_size = OmegaConf.select(saved, "model.imgsz")
+        if saved_size is not None:
+            overrides = {
+                item.split("=", 1)[0].lstrip("+").split("@", 1)[0]
+                for item in task_overrides()
+            }
+            for section in ("evaluation", "diagnostic", "tuning"):
+                if section in result and f"{section}.imgsz" not in overrides:
+                    result[section].imgsz = saved_size
     return result
 
 
@@ -205,9 +217,6 @@ def resolve_analysis(cfg, section="evaluation"):
         expected = read_json(source / "split" / "split.json")
     else:
         expected = None
-
-    if cfg.model.backend != "yolo":
-        raise ValueError("Post-training analysis currently supports YOLO only")
 
     manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     manifest.setdefault("run_name", run_name)

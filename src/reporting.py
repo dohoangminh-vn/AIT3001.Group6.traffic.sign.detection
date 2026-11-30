@@ -55,9 +55,11 @@ def _plot(path, title, labels, series, xlabel="", ylabel="", bars=False, selecte
 def _evaluation_plots(directory):
     operating = {row["class_id"]: row for row in rows(directory / "operating_metrics.csv")}
     ap = rows(directory / "class_ap.csv")
+    summary = read_json(directory / "metrics.json")
+    backend_label = "Faster R-CNN (COCO)" if summary.get("backend") == "fasterrcnn" else "Ultralytics"
     if ap:
         labels = [f"{row['class_name']} (n={operating.get(row['class_id'], {}).get('gt_count', '?')})" for row in ap]
-        _plot(directory / "class_ap.png", "AP by class — Ultralytics", labels,
+        _plot(directory / "class_ap.png", f"AP by class — {backend_label}", labels,
               {"AP50": [number(row["ap50"]) for row in ap], "AP50:95": [number(row["ap50_95"]) for row in ap]}, ylabel="AP", bars=True)
     native = defaultdict(lambda: defaultdict(list))
     axes = {}
@@ -203,13 +205,14 @@ def render_report(root):
                 _evaluation_plots(directory)
                 summary = read_json(directory / "metrics.json")
                 evaluations[key] = summary
-                cards = {"mAP50": summary["ultralytics"]["map50"], "mAP50:95": summary["ultralytics"]["map50_95"],
+                ap_metrics = summary.get("ultralytics") or summary.get("fasterrcnn") or summary["coco"]
+                cards = {"mAP50": ap_metrics["map50"], "mAP50:95": ap_metrics["map50_95"],
                          **{name: summary["operating"][name] for name in ("precision", "recall", "f1")}}
                 content += '<div class="cards">' + ''.join(
                     f'<div class="card"><span>{esc(label)}</span><strong>{value:.3f}</strong></div>' for label, value in cards.items()) + '</div>'
                 content += f'<p>Validation images: {summary.get("validation_images", "N/A")}; operating confidence: {summary["confidence"]}; matching IoU: {summary.get("match_iou", "N/A")}</p>'
                 content += '<details><summary>Evaluation settings and provenance</summary><pre>' + esc(json.dumps(summary, indent=2, ensure_ascii=False)) + '</pre></details>'
-                content += '<p>Small-object AP and Recall_small use cumulative area cutoffs. Recall_small uses the configured operating confidence and matching IoU; the separate size-recall table uses disjoint area ranges. Empty groups: N/A; AP confidence = 0.001.</p>'
+                content += f'<p>Small-object AP and Recall_small use cumulative area cutoffs. Recall_small uses the configured operating confidence and matching IoU; the separate size-recall table uses disjoint area ranges. Empty groups: N/A; AP confidence = {summary.get("ap_confidence", 0.001)}.</p>'
             elif key == "tuning":
                 _tuning_plots(directory)
                 content += '<p>Thresholds were selected on validation; these are not independent test results.</p>'
@@ -239,7 +242,10 @@ def render_report(root):
         sections.append(f'<section><h2>{esc(title)}</h2>{content}</section>')
     if len(evaluations) == 2:
         baseline, tuned = evaluations["evaluation/baseline"], evaluations["evaluation/tuned"]
-        comparison = [{"variant": label, **data["ultralytics"], **data["operating"]} for label, data in (("baseline", baseline), ("tuned", tuned))]
+        comparison = []
+        for label, data in (("baseline", baseline), ("tuned", tuned)):
+            ap_metrics = data.get("ultralytics") or data.get("fasterrcnn") or data["coco"]
+            comparison.append({"variant": label, **ap_metrics, **data["operating"]})
         write_csv(root / "evaluation" / "comparison.csv", comparison)
         for metrics, filename in ((("precision", "recall", "f1"), "comparison_scores.png"), (("fp", "fn"), "comparison_errors.png")):
             path = root / "evaluation" / filename

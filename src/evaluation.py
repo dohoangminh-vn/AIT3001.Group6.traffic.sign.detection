@@ -243,6 +243,9 @@ def _small_object_wandb_metrics(path):
 
 def run_evaluation(cfg):
     cfg, root, checkpoint, expected = resolve_analysis(cfg)
+    if cfg.model.backend == "fasterrcnn":
+        from src.fasterrcnn_analysis import evaluate
+        return evaluate(cfg, root, checkpoint, expected)
     with analysis_stage(root, "evaluation", cfg) as output:
         from src.small_object_metrics import (
             _load_validation_ground_truth, evaluate_coco_predictions,
@@ -356,6 +359,10 @@ def run_predictions(cfg):
     cfg, root, checkpoint, expected = resolve_analysis(cfg, "diagnostic")
     with analysis_stage(root, "predictions", cfg) as output:
         prepare_analysis(cfg, expected)
+        if cfg.model.backend == "fasterrcnn":
+            from src.fasterrcnn_analysis import predict_public_images
+            predict_public_images(cfg, checkpoint, output)
+            return output
         from src.data import resolve_data_root
         source = resolve_data_root(cfg.data.root) / "traffic_public_test" / "images"
         images = sorted(path for path in source.glob("*") if path.suffix.lower() in {".png", ".jpg", ".jpeg"})

@@ -54,6 +54,9 @@ def run_tuning(cfg):
         run = _find_run(wandb.Api(), cfg.tracking.entity, cfg.tracking.project, str(cfg.tuning.run_name))
         cfg.analysis.checkpoint = f"wandb://{run.entity}/{run.project}/run_{run.id}_model:best"
     cfg, root, checkpoint, expected = resolve_analysis(cfg, "tuning")
+    if cfg.model.backend == "fasterrcnn":
+        from src.fasterrcnn_analysis import tune
+        return tune(cfg, root, checkpoint, expected)
     if cfg.analysis.thresholds_file:
         raise ValueError("Do not supply analysis.thresholds_file when selecting new thresholds")
     with analysis_stage(root, "tuning", cfg) as output:

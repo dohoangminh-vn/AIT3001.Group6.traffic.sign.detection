@@ -108,20 +108,28 @@ def _collate(batch):
     return tuple(zip(*batch))
 
 
-def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None):
+def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None, *, use_pretrained=True):
     from torchvision.models.detection import (
         FasterRCNN_ResNet50_FPN_V2_Weights,
         fasterrcnn_resnet50_fpn_v2,
     )
     from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 
-    try:
-        weights = getattr(FasterRCNN_ResNet50_FPN_V2_Weights, str(weights_name))
-    except AttributeError as error:
-        raise ValueError(f"Unsupported Faster R-CNN v2 weights: {weights_name}") from error
+    if use_pretrained:
+        try:
+            weights = getattr(FasterRCNN_ResNet50_FPN_V2_Weights, str(weights_name))
+        except AttributeError as error:
+            raise ValueError(f"Unsupported Faster R-CNN v2 weights: {weights_name}") from error
+        weights_backbone = None
+    else:
+        # The analysis checkpoint already contains the complete model state.
+        # Avoid downloading COCO weights just to overwrite them immediately.
+        weights = None
+        weights_backbone = None
     inference_cfg = inference_cfg or {}
     model = fasterrcnn_resnet50_fpn_v2(
         weights=weights,
+        weights_backbone=weights_backbone,
         min_size=size,
         max_size=size,
         box_score_thresh=float(inference_cfg.get("score_threshold", 0.001)),
@@ -296,6 +304,9 @@ def train(cfg):
                            "size": int(cfg.model.imgsz), "letterbox": "centered"},
         },
     ) as run:
+        from src.analysis import initialize_run
+        initialize_run(run_dir, cfg, run)
+
         for epoch in range(int(cfg.model.epochs)):
             model.train()
             loss_sum, steps = 0.0, 0
@@ -360,8 +371,10 @@ def train(cfg):
             dataset_gt, predictions, run_dir / "small_object_metrics.csv", run,
             area_cutoffs=cfg.evaluation.small_object_area_cutoffs_px2,
         )
-        artifact = wandb.Artifact(f"{run.id}-model", type="model",
-                                  metadata={"best_epoch": best_epoch, "AP50_95": ap50_95})
-        artifact.add_file(str(best_checkpoint), name="best.pt")
-        run.log_artifact(artifact, aliases=["best"])
+        from src.analysis import publish_best
+        manifest = publish_best(
+            run_dir, best_checkpoint, run, online=cfg.tracking.mode == "online",
+            metadata={"best_epoch": best_epoch, "AP50_95": ap50_95},
+        )
     print(f"Best Faster R-CNN checkpoint: {weights_dir / 'best.pt'}")
+    print(f"Best model artifact: {manifest['artifact_uri'] or 'offline; sync W&B before analysis'}")
