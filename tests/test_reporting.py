@@ -47,6 +47,23 @@ def report_fixture(root):
 
 
 class ReportTests(unittest.TestCase):
+    def test_legacy_diagnostic_summary_still_exports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "source-run"
+            report_fixture(root)
+            kinds = ("true_positive", "false_negative", "localization", "misclassification",
+                     "localization_and_classification")
+            summary = {"class_id": 0, "class_name": "sign", "gt_count": 1,
+                       "extra_predictions": 0, "duplicate_predictions": 0, "tp": 0, "fp": 0, "fn": 1}
+            summary.update({kind: int(kind == "false_negative") for kind in kinds})
+            summary.update({kind + "_rate": int(kind == "false_negative") for kind in kinds})
+            write_csv(root / "diagnostics" / "baseline" / "attempt" / "class_error_summary.csv", [summary])
+            archive = export_reports(root, Path(temporary) / "exports")
+            with zipfile.ZipFile(archive) as bundle:
+                document = bundle.read("source-run/index.html").decode()
+                self.assertIn("100.0%", document)
+                self.assertIn("Extra/duplicate predictions", document)
+
     def test_new_diagnostic_export_links_tables_and_examples(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "source-run"

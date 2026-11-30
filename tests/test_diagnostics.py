@@ -12,7 +12,6 @@ from src.diagnostics import (
     diagnose_detections,
     _error_records,
     _write_diagnostic_tables,
-    GT_OUTCOMES,
     match_detections,
     resolve_diagnostic_checkpoint,
     run_diagnostics,
@@ -59,22 +58,33 @@ class DiagnosticCauseTests(unittest.TestCase):
                 diagnose_detections([], [], localization_min_iou=minimum)
 
     def test_csv_rates_examples_and_empty_support(self):
-        counts = defaultdict(Counter, {0: Counter(gt_count=4, true_positive=1, false_negative=1,
-                                                 localization=1, misclassification=1)})
+        counts = defaultdict(Counter, {
+            0: Counter(gt_count=4, tp=1, fp=2, tp_50=1, tp_75=1, false_negative=1,
+                       localization=1, misclassification=1),
+            2: Counter(gt_count=3, tp=2, tp_50=2, tp_75=1, false_negative=1),
+        })
         gt = {"class_id": 0, "box": (0, 0, 10, 10)}
         errors = [_error_records(name, [gt], [], diagnose_detections([gt], []), {0: "sign"})[0]
                   for name in ("z.png", "a.png", "b.png")]
         image_rows = [{"image": row["image"], "overlay": "images/" + row["image"]} for row in errors]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            _write_diagnostic_tables(root, {0: "sign", 1: "absent"}, counts, errors, image_rows, 2)
+            _write_diagnostic_tables(root, {0: "sign", 1: "absent", 2: "better"}, counts, errors, image_rows, 2)
             def read(name):
                 with (root / name).open(encoding="utf-8-sig", newline="") as stream:
                     return list(csv.DictReader(stream))
             summary = read("class_error_summary.csv")
-            self.assertEqual(sum(int(summary[0][kind]) for kind in GT_OUTCOMES), 4)
-            self.assertEqual(summary[0]["false_negative_rate"], "0.25")
-            self.assertEqual(summary[1]["false_negative_rate"], "")
+            self.assertEqual(list(summary[0]), ["class_id", "class_name", "gt_count", "precision",
+                                              "recall_50", "recall_75", "miss_rate",
+                                              "wrong_class_rate", "localization_error_rate"])
+            self.assertEqual([row["class_id"] for row in summary], ["0", "2", "1"])
+            self.assertEqual(summary[0]["precision"], "0.3333")
+            self.assertEqual(summary[0]["miss_rate"], "0.25")
+            self.assertEqual(summary[1]["recall_50"], "0.6667")
+            self.assertEqual(summary[1]["recall_75"], "0.3333")
+            for key in ("precision", "recall_50", "recall_75", "miss_rate",
+                        "wrong_class_rate", "localization_error_rate"):
+                self.assertEqual(summary[2][key], "")
             self.assertEqual([row["image"] for row in read("error_examples.csv")], ["a.png", "b.png"])
             _write_diagnostic_tables(root, {0: "sign"}, counts, errors, image_rows, 0)
             self.assertEqual(read("error_examples.csv"), [])
@@ -178,10 +188,14 @@ class DiagnosticReportTests(unittest.TestCase):
                 output = run_diagnostics(cfg)
             with (output / "class_error_summary.csv").open(encoding="utf-8-sig", newline="") as stream:
                 summary = list(csv.DictReader(stream))
-            self.assertEqual([int(summary[0][kind]) for kind in GT_OUTCOMES], [1, 1, 1, 1, 1])
-            self.assertEqual((summary[0]["tp"], summary[0]["fp"], summary[0]["fn"]), ("1", "2", "4"))
-            self.assertEqual(summary[1]["extra_predictions"], "1")
-            self.assertEqual(summary[2]["true_positive_rate"], "")
+            self.assertEqual(summary[0]["precision"], "0.3333")
+            self.assertEqual((summary[0]["recall_50"], summary[0]["recall_75"]), ("0.2", "0.2"))
+            self.assertEqual((summary[0]["miss_rate"], summary[0]["wrong_class_rate"],
+                              summary[0]["localization_error_rate"]), ("0.2", "0.2", "0.4"))
+            self.assertEqual(sum(float(summary[0][key]) for key in (
+                "recall_50", "miss_rate", "wrong_class_rate", "localization_error_rate")), 1)
+            self.assertEqual(summary[1]["precision"], "0.0")
+            self.assertEqual(summary[2]["recall_50"], "")
             report = json.loads((output / "report.json").read_text())
             self.assertEqual(report["totals"]["false_positives"], 5)
             self.assertEqual(report["totals"]["false_negatives"], 4)
@@ -189,6 +203,21 @@ class DiagnosticReportTests(unittest.TestCase):
             self.assertTrue((output / "images" / "all.jpg").is_file())
             with (output / "class_confusions.csv").open(encoding="utf-8-sig", newline="") as stream:
                 self.assertEqual(next(csv.DictReader(stream))["count"], "2")
+
+            # Fixed recalls must remain independent of the configured diagnostic IoU.
+            # Duplicate predictions cannot claim the same GT twice.
+            cfg.diagnostic.match_iou = 0.9
+            predictions[0]["box"] = predictions[4]["box"] = (0, 0, 5, 10)
+            predictions[2]["box"] = (40, 0, 47.5, 10)
+            model.predict.return_value = iter([object()])
+            with patch("src.diagnostics.prepare", return_value=root / "data.yaml"), patch.dict(
+                "sys.modules", {"ultralytics": module}
+            ), patch("src.diagnostics._read_predictions", return_value=predictions):
+                output = run_diagnostics(cfg)
+            with (output / "class_error_summary.csv").open(encoding="utf-8-sig", newline="") as stream:
+                sign = next(csv.DictReader(stream))
+            self.assertEqual(sign["precision"], "0.0")
+            self.assertEqual((sign["recall_50"], sign["recall_75"]), ("0.4", "0.2"))
 
     def test_mocked_prediction_writes_overlay_csv_and_report(self):
         class TensorLike:

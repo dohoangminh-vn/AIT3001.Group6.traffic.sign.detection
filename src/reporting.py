@@ -133,10 +133,11 @@ def _diagnostic_plots(directory):
               {kind: [counts[label, kind] for label in labels] for kind in ("false_positive", "false_negative", "misclassification", "localization", "localization_and_classification")}, ylabel="Events", bars=True)
     summary = rows(directory / "class_error_summary.csv")
     if summary:
-        kinds = ("false_negative", "localization", "misclassification", "localization_and_classification")
+        rate_fields = ("miss_rate", "wrong_class_rate", "localization_error_rate") if "recall_50" in summary[0] else (
+            "false_negative_rate", "localization_rate", "misclassification_rate", "localization_and_classification_rate")
         _plot(directory / "gt_error_rates.png", "GT error rates by true class (empty support = N/A)",
               [row["class_name"] for row in summary],
-              {kind: [number(row[kind + "_rate"]) for row in summary] for kind in kinds},
+              {field: [number(row[field]) for row in summary] for field in rate_fields},
               ylabel="Fraction of GT", bars=True)
     from PIL import Image, ImageDraw
     legend = Image.new("RGB", (1200, 90), "white")
@@ -154,16 +155,25 @@ def _diagnostic_details(directory, url):
     content = ""
     summary = rows(directory / "class_error_summary.csv")
     if summary:
-        content += '<h3>Outcomes by true class</h3><p>GT outcomes are mutually exclusive. Rates use the class GT count; empty support is N/A. Extra/duplicate predictions use predicted class. TP/FP/FN are evaluation counts, separate from diagnostic events.</p>'
-        fields = ("class_name", "gt_count", "true_positive", "false_negative", "localization",
-                  "misclassification", "localization_and_classification", "extra_predictions",
-                  "duplicate_predictions", "tp", "fp", "fn")
+        compact = "recall_50" in summary[0]
+        content += '<h3>Outcomes by true class</h3>'
+        if compact:
+            content += '<p>Recall uses fixed IoU thresholds 0.5 and 0.75. Precision and error rates use the configured diagnostic matching IoU. Error rates use class GT count. Localization includes wrong-class boxes below that IoU. Empty support is N/A.</p>'
+            fields = ("class_name", "gt_count", "precision", "recall_50", "recall_75",
+                      "miss_rate", "wrong_class_rate", "localization_error_rate")
+        else:
+            content += '<p>GT outcomes are mutually exclusive. Rates use the class GT count; empty support is N/A. Extra/duplicate predictions use predicted class. TP/FP/FN are evaluation counts, separate from diagnostic events.</p>'
+            fields = ("class_name", "gt_count", "true_positive", "false_negative", "localization",
+                      "misclassification", "localization_and_classification", "extra_predictions",
+                      "duplicate_predictions", "tp", "fp", "fn")
         content += '<div style="overflow-x:auto"><table><tr>' + ''.join(f'<th>{esc(key)}</th>' for key in fields) + '</tr>'
         for row in summary:
             content += '<tr>'
             for key in fields:
                 value = esc(row[key])
-                if key + "_rate" in row:
+                if compact and key not in ("class_name", "gt_count"):
+                    value = f'{float(row[key]):.1%}' if row[key] else 'N/A'
+                elif key + "_rate" in row:
                     rate = row[key + "_rate"]
                     value += f' ({float(rate):.1%})' if rate else ' (N/A)'
                 content += f'<td>{value}</td>'

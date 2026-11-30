@@ -81,6 +81,7 @@ def diagnose_detections(ground_truths, predictions, iou_threshold=0.5, localizat
 
 
 def _write_diagnostic_tables(output_dir, names, class_counts, errors, image_rows, example_limit):
+    """Write compact per-class rates (0..1) and detailed error tables."""
     def write(name, records, fields):
         with (output_dir / name).open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
@@ -88,16 +89,29 @@ def _write_diagnostic_tables(output_dir, names, class_counts, errors, image_rows
             writer.writerows(records)
 
     summaries = []
+
+    def rate(count, total):
+        return round(count / total, 4) if total else ""
+
     for class_id in sorted(set(names) | set(class_counts)):
         counts = class_counts[class_id]
         total = counts["gt_count"]
         summaries.append({"class_id": class_id, "class_name": _class_name(class_id, names),
-                          "gt_count": total, **{key: counts[key] for key in GT_OUTCOMES},
-                          **{key + "_rate": counts[key] / total if total else "" for key in GT_OUTCOMES},
-                          **{key: counts[key] for key in ("extra_predictions", "duplicate_predictions", "tp", "fp", "fn")}})
-    fields = ("class_id", "class_name", "gt_count", *GT_OUTCOMES,
-              *(key + "_rate" for key in GT_OUTCOMES),
-              "extra_predictions", "duplicate_predictions", "tp", "fp", "fn")
+                          "gt_count": total,
+                          "precision": rate(counts["tp"], counts["tp"] + counts["fp"]),
+                          "recall_50": rate(counts["tp_50"], total),
+                          "recall_75": rate(counts["tp_75"], total),
+                          "miss_rate": rate(counts["false_negative"], total),
+                          "wrong_class_rate": rate(counts["misclassification"], total),
+                          "localization_error_rate": rate(
+                              counts["localization"] + counts["localization_and_classification"], total)})
+    summaries.sort(key=lambda row: (
+        row["gt_count"] == 0,
+        class_counts[row["class_id"]]["tp_50"] / row["gt_count"] if row["gt_count"] else 0,
+        row["class_id"],
+    ))
+    fields = ("class_id", "class_name", "gt_count", "precision", "recall_50", "recall_75",
+              "miss_rate", "wrong_class_rate", "localization_error_rate")
     write("class_error_summary.csv", summaries, fields)
     confusion = Counter((row["ground_truth_class"], row["predicted_class"]) for row in errors
                         if row["classification_error"])
@@ -299,22 +313,37 @@ def _class_name(class_id, names):
     return names.get(class_id, f"class_{class_id}")
 
 
-def _draw_box(draw, box, label, color, width, font, image_size, below=False):
-    coordinates = tuple(round(value) for value in box)
-    draw.rectangle(coordinates, outline=color, width=width)
-    text_box = draw.textbbox((0, 0), label, font=font)
-    text_width = text_box[2] - text_box[0]
-    text_height = text_box[3] - text_box[1]
-    text_left = max(0, min(coordinates[0], image_size[0] - text_width - 4))
-    if below:
-        text_top = min(coordinates[3] + 4, max(0, image_size[1] - text_height - 2))
-    else:
-        text_top = max(0, coordinates[1] - text_height - 4)
-    text_box = draw.textbbox((text_left, text_top), label, font=font)
-    draw.rectangle(
-        (text_box[0] - 2, text_box[1] - 1, text_box[2] + 2, text_box[3] + 1), fill=color
-    )
-    draw.text((text_left, text_top), label, fill=(255, 255, 255), font=font)
+def _draw_dashed_line(draw, start, end, color, width, dash_length, gap_length):
+    x1, y1 = start
+    x2, y2 = end
+    length = abs(x2 - x1) + abs(y2 - y1)
+    if length == 0:
+        return
+    horizontal = y1 == y2
+    direction = 1 if (x2 - x1 if horizontal else y2 - y1) >= 0 else -1
+    position = 0
+    while position < length:
+        end_position = min(position + dash_length, length)
+        if horizontal:
+            first = (x1 + direction * position, y1)
+            last = (x1 + direction * end_position, y1)
+        else:
+            first = (x1, y1 + direction * position)
+            last = (x1, y1 + direction * end_position)
+        draw.line((first, last), fill=color, width=width)
+        position += dash_length + gap_length
+
+
+def _draw_box_outline(draw, box, color, width, dashed=False):
+    x1, y1, x2, y2 = (round(value) for value in box)
+    if not dashed:
+        draw.rectangle((x1, y1, x2, y2), outline=color, width=width)
+        return
+    dash_length = max(6, width * 3)
+    gap_length = max(4, width * 2)
+    corners = ((x1, y1), (x2, y1), (x2, y2), (x1, y2), (x1, y1))
+    for start, end in zip(corners, corners[1:]):
+        _draw_dashed_line(draw, start, end, color, width, dash_length, gap_length)
 
 
 def _load_font(image_size):
@@ -333,7 +362,14 @@ def _load_font(image_size):
 
 
 def _write_overlay(image_path, ground_truths, predictions, matching, names, destination):
-    status_labels = {"localization": "loc", "localization_and_classification": "loc+class"}
+    status_labels = {
+        "true_positive": "correct",
+        "false_negative": "missed",
+        "false_positive": "extra",
+        "misclassification": "wrong class",
+        "localization": "localization error",
+        "localization_and_classification": "localization + class error",
+    }
     gt_status = {}
     prediction_status = {}
     gt_iou, pred_iou = {}, {}
@@ -354,32 +390,105 @@ def _write_overlay(image_path, ground_truths, predictions, matching, names, dest
     line_width = max(2, min(image.size) // 250)
     for index, ground_truth in enumerate(ground_truths):
         status = gt_status[index]
-        label = f"GT {_class_name(ground_truth['class_id'], names)}"
-        if status == "false_negative":
-            label += " [missed]"
-        elif status == "misclassification":
-            label += " [wrong class]"
-        if status in {"localization", "localization_and_classification"}:
-            label += f" [{status_labels[status]}]"
-        if index in gt_iou:
-            label += f" IoU={gt_iou[index]:.2f}"
-        _draw_box(
-            draw, ground_truth["box"], label, COLORS[status], line_width, font, image.size,
-            below=True,
-        )
+        _draw_box_outline(draw, ground_truth["box"], COLORS[status], line_width)
     for index, prediction in enumerate(predictions):
         status = prediction_status[index]
-        label = f"PRED {_class_name(prediction['class_id'], names)} {prediction['confidence']:.2f}"
-        if status == "false_positive":
-            label += " [duplicate]" if index in matching.get("duplicate_predictions", []) else " [extra]"
-        elif status == "misclassification":
-            label += " [wrong class]"
-        if status in {"localization", "localization_and_classification"}:
-            label += f" [{status_labels[status]}]"
-        if index in pred_iou:
-            label += f" IoU={pred_iou[index]:.2f}"
-        _draw_box(draw, prediction["box"], label, COLORS[status], line_width, font, image.size)
-    image.save(destination, format="JPEG", quality=92)
+        _draw_box_outline(draw, prediction["box"], COLORS[status], line_width, dashed=True)
+
+    def box_text(box):
+        return ", ".join(f"{round(value)}" for value in box)
+
+    note_rows = [
+        (None, "Legend: GT = solid box; PRED = dashed box. Box color shows the outcome."),
+        (None, f"Ground truth ({len(ground_truths)})"),
+    ]
+    if ground_truths:
+        for index, ground_truth in enumerate(ground_truths):
+            status = gt_status[index]
+            details = (
+                f"GT #{index + 1} | {_class_name(ground_truth['class_id'], names)} | "
+                f"{status_labels[status]} | box=({box_text(ground_truth['box'])})"
+            )
+            if index in gt_iou:
+                details += f" | IoU={gt_iou[index]:.2f}"
+            note_rows.append((COLORS[status], details))
+    else:
+        note_rows.append((None, "None"))
+
+    note_rows.append((None, f"Predictions ({len(predictions)})"))
+    if predictions:
+        for index, prediction in enumerate(predictions):
+            status = prediction_status[index]
+            status_label = (
+                "duplicate" if status == "false_positive"
+                and index in matching.get("duplicate_predictions", [])
+                else "extra" if status == "false_positive"
+                else status_labels[status]
+            )
+            details = (
+                f"PRED #{index + 1} | {_class_name(prediction['class_id'], names)} | "
+                f"{status_label} | conf={prediction['confidence']:.2f} | "
+                f"box=({box_text(prediction['box'])})"
+            )
+            if index in pred_iou:
+                details += f" | IoU={pred_iou[index]:.2f}"
+            note_rows.append((COLORS[status], details))
+    else:
+        note_rows.append((None, "None"))
+
+    panel_padding = max(10, min(image.size) // 40)
+    panel_width = image.width
+    row_gap = max(3, panel_padding // 4)
+    line_box = draw.textbbox((0, 0), "Ag", font=font)
+    line_height = max(1, line_box[3] - line_box[1])
+    text_left = panel_padding + max(8, line_height)
+    text_width = max(1, panel_width - text_left - panel_padding)
+
+    def wrap_text(text):
+        words = text.split()
+        lines = []
+        current = ""
+        for word in words:
+            candidate = f"{current} {word}".strip()
+            if draw.textlength(candidate, font=font) <= text_width:
+                current = candidate
+                continue
+            if current:
+                lines.append(current)
+            current = ""
+            for character in word:
+                candidate = current + character
+                if current and draw.textlength(candidate, font=font) > text_width:
+                    lines.append(current)
+                    current = character
+                else:
+                    current = candidate
+        if current:
+            lines.append(current)
+        return lines or [""]
+
+    laid_out_rows = [(color, wrap_text(text)) for color, text in note_rows]
+    panel_height = panel_padding * 2 + sum(
+        len(lines) * (line_height + row_gap) + row_gap for _, lines in laid_out_rows
+    )
+    canvas = Image.new("RGB", (panel_width, image.height + panel_height), (248, 249, 251))
+    canvas.paste(image, (0, 0))
+    panel_draw = ImageDraw.Draw(canvas)
+    panel_draw.line(
+        (0, image.height, panel_width, image.height), fill=(180, 185, 192), width=2
+    )
+    y = image.height + panel_padding
+    for color, lines in laid_out_rows:
+        if color is not None:
+            panel_draw.rectangle(
+                (panel_padding, y + 2, panel_padding + max(6, line_height // 2),
+                 y + max(8, line_height - 2)), fill=color
+            )
+        for line in lines:
+            panel_draw.text((text_left, y), line, fill=(30, 34, 40), font=font)
+            y += line_height + row_gap
+        y += row_gap
+    canvas.save(destination, format="JPEG", quality=92)
 
 
 def _error_record(image_name, error_type, ground_truth=None, prediction=None, iou=None, names=None):
@@ -710,6 +819,14 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
                     label_dir / f"{image_path.stem}.txt", width, height
                 )
                 matching = match_detections(ground_truths, predictions, match_iou)
+                threshold_matches = {match_iou: matching}
+                for threshold, key in ((0.5, "tp_50"), (0.75, "tp_75")):
+                    if threshold not in threshold_matches:
+                        threshold_matches[threshold] = match_detections(ground_truths, predictions, threshold)
+                    for item in threshold_matches[threshold]["matches"]:
+                        if item["error_type"] == "true_positive":
+                            class_id = ground_truths[item["ground_truth_index"]]["class_id"]
+                            class_counts[class_id][key] += 1
                 diagnostic_matching = diagnose_detections(ground_truths, predictions, match_iou, localization_min_iou)
                 for gt in ground_truths:
                     class_counts[gt["class_id"]]["gt_count"] += 1
