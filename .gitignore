@@ -11,5 +11,5 @@ __pycache__/
 *.pt
 .env
 output/
-
+configs/model/Traffic Sign - Minh.csv
 AGENTS.md

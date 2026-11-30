@@ -113,6 +113,7 @@ def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None, *, use_pr
         FasterRCNN_ResNet50_FPN_V2_Weights,
         fasterrcnn_resnet50_fpn_v2,
     )
+    from torchvision.models.detection.anchor_utils import AnchorGenerator
     from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 
     if use_pretrained:
@@ -135,6 +136,13 @@ def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None, *, use_pr
         box_score_thresh=float(inference_cfg.get("score_threshold", 0.001)),
         box_nms_thresh=float(inference_cfg.get("nms_iou", 0.7)),
         box_detections_per_img=int(inference_cfg.get("max_detections", 300)),
+    )
+    # Shift the default FPN anchor scales down to include 16 px signs.
+    # Keep one size per feature level and the same three aspect ratios so the
+    # pretrained RPN head keeps a compatible output shape.
+    model.rpn.anchor_generator = AnchorGenerator(
+        sizes=((16,), (32,), (64,), (128,), (256,)),
+        aspect_ratios=((0.5, 1.0, 2.0),) * 5,
     )
     in_features = model.roi_heads.box_predictor.cls_score.in_features
     model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes=8)
