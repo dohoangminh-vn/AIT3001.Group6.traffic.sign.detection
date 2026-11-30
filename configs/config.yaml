@@ -34,6 +34,8 @@ evaluation:
   small_object_area_cutoffs_px2: [128, 256, 512, 1024]
 
 diagnostic:
+  localization_min_iou: 0.1
+  examples_per_error: 5
   checkpoint: null
   imgsz: ${model.imgsz}
   conf: 0.25

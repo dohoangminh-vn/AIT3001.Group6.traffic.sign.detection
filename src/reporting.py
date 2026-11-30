@@ -130,15 +130,60 @@ def _diagnostic_plots(directory):
     labels = sorted({key[0] for key in counts})
     if labels:
         _plot(directory / "errors_by_class.png", "Diagnostic events — a class mistake is one event", labels,
-              {kind: [counts[label, kind] for label in labels] for kind in ("false_positive", "false_negative", "misclassification")}, ylabel="Events", bars=True)
+              {kind: [counts[label, kind] for label in labels] for kind in ("false_positive", "false_negative", "misclassification", "localization", "localization_and_classification")}, ylabel="Events", bars=True)
+    summary = rows(directory / "class_error_summary.csv")
+    if summary:
+        kinds = ("false_negative", "localization", "misclassification", "localization_and_classification")
+        _plot(directory / "gt_error_rates.png", "GT error rates by true class (empty support = N/A)",
+              [row["class_name"] for row in summary],
+              {kind: [number(row[kind + "_rate"]) for row in summary] for kind in kinds},
+              ylabel="Fraction of GT", bars=True)
     from PIL import Image, ImageDraw
-    legend = Image.new("RGB", (800, 90), "white")
+    legend = Image.new("RGB", (1200, 90), "white")
     draw = ImageDraw.Draw(legend)
-    for index, (label, color) in enumerate((("TP", "green"), ("FP", "red"), ("FN", "orange"), ("Wrong class", "purple"))):
+    for index, (label, color) in enumerate((("TP", "green"), ("FP", "red"), ("FN", "orange"), ("Wrong class", "purple"), ("Localization", "#0082d2"), ("Loc + class", "#be3282"))):
         x = index * 195 + 10
         draw.rectangle((x, 20, x + 20, 40), fill=color)
         draw.text((x + 26, 24), label, fill="black")
     legend.save(directory / "legend.png")
+
+
+def _diagnostic_details(directory, url):
+    """Optional v2 diagnostic tables; old exports need no migration."""
+    esc = html.escape
+    content = ""
+    summary = rows(directory / "class_error_summary.csv")
+    if summary:
+        content += '<h3>Outcomes by true class</h3><p>GT outcomes are mutually exclusive. Rates use the class GT count; empty support is N/A. Extra/duplicate predictions use predicted class. TP/FP/FN are evaluation counts, separate from diagnostic events.</p>'
+        fields = ("class_name", "gt_count", "true_positive", "false_negative", "localization",
+                  "misclassification", "localization_and_classification", "extra_predictions",
+                  "duplicate_predictions", "tp", "fp", "fn")
+        content += '<div style="overflow-x:auto"><table><tr>' + ''.join(f'<th>{esc(key)}</th>' for key in fields) + '</tr>'
+        for row in summary:
+            content += '<tr>'
+            for key in fields:
+                value = esc(row[key])
+                if key + "_rate" in row:
+                    rate = row[key + "_rate"]
+                    value += f' ({float(rate):.1%})' if rate else ' (N/A)'
+                content += f'<td>{value}</td>'
+            content += '</tr>'
+        content += '</table></div>'
+    confusion = rows(directory / "class_confusions.csv")
+    if confusion:
+        content += '<h3>Wrong-class pairs (including localization + class)</h3><table><tr><th>True class</th><th>Predicted class</th><th>Count</th></tr>'
+        for row in confusion:
+            content += '<tr>' + ''.join(f'<td>{esc(row[key])}</td>' for key in ("ground_truth_class", "predicted_class", "count")) + '</tr>'
+        content += '</table>'
+    examples = rows(directory / "error_examples.csv")
+    if examples:
+        content += '<h3>Examples per class and error type</h3><p>Deterministic filename order; links open full overlays. IoU and confidence below refer to the selected event in each image.</p><div class="gallery">'
+        for row in examples:
+            target = url(directory / row["overlay"])
+            caption = f'{row["class_name"]}: {row["error_type"]} | {row["image"]} | GT: {row["ground_truth_class"] or "N/A"} → Pred: {row["predicted_class"] or "N/A"} | confidence={row["confidence"] or "N/A"}, IoU={row["iou"] or "N/A"}'
+            content += f'<figure class="detection" data-classes="{esc(row["class_name"], quote=True)}" data-types="{esc(row["error_type"], quote=True)}"><a href="{target}"><img loading="lazy" src="{target}"></a><figcaption>{esc(caption)}</figcaption></figure>'
+        content += '</div>'
+    return content
 
 
 def report_files(root):
@@ -217,6 +262,9 @@ def render_report(root):
                 _diagnostic_plots(directory)
                 report = read_json(directory / "report.json")
                 content += f'<p>Confidence: {report["confidence_threshold"]}; matching IoU: {report["matching_iou_threshold"]}; NMS IoU: {report["nms_iou_threshold"]}</p>'
+                if "localization_min_iou" in report:
+                    content += f'<p>Localization association minimum IoU: {report["localization_min_iou"]}. Low-IoU association is heuristic. Missed means no associated prediction at this confidence.</p>'
+                content += _diagnostic_details(directory, url)
                 summaries = sorted(rows(directory / "image_summary.csv"), key=lambda row: -int(row["error_count"]))
                 content += '<table><tr><th>Image</th><th>Error events</th><th>FP</th><th>FN</th><th>Wrong class</th></tr>'
                 for row in summaries[:20]:
@@ -264,7 +312,7 @@ pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f7fa;padding:12px
 </style><h1>{name}</h1><p><a href="{wandb_url}">Source W&B run</a></p><p>Weights: {esc(str(manifest.get('artifact_uri')))}</p>
 <p>Training charts and weights are excluded from this report.</p>{upload_note}
 <label>Gallery class: <input id="class-filter" placeholder="Class name"></label>
-<label>Error: <select id="type-filter"><option value="">All</option><option>correct</option><option>false_positive</option><option>false_negative</option><option>misclassification</option></select></label>
+<label>Error: <select id="type-filter"><option value="">All</option><option>correct</option><option>false_positive</option><option>false_negative</option><option>misclassification</option><option>localization</option><option>localization_and_classification</option></select></label>
 {''.join(sections)}<section><h2>Files</h2><ul>{links}</ul></section><script>
 function filterGallery(){{const c=document.getElementById('class-filter').value.toLowerCase();const t=document.getElementById('type-filter').value;
 document.querySelectorAll('.detection').forEach(e=>e.classList.toggle('hidden',!e.dataset.classes.toLowerCase().includes(c)||(t&&!e.dataset.types.split('|').includes(t))));}}

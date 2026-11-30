@@ -13,6 +13,8 @@ from PIL import Image
 
 from src.analysis import read_json, write_csv, write_json
 from src.reporting import export_reports
+from src.diagnostics import _write_diagnostic_tables, _error_record
+from collections import Counter, defaultdict
 from test_analysis import source_fixture
 
 
@@ -45,6 +47,35 @@ def report_fixture(root):
 
 
 class ReportTests(unittest.TestCase):
+    def test_new_diagnostic_export_links_tables_and_examples(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "source-run"
+            report_fixture(root)
+            diag = root / "diagnostics" / "baseline" / "attempt"
+            counts = defaultdict(Counter, {0: Counter(gt_count=1, localization_and_classification=1, fn=1),
+                                           1: Counter(fp=1)})
+            error = _error_record("1.png", "localization_and_classification",
+                                  {"class_id": 0, "box": (0, 0, 10, 10)},
+                                  {"class_id": 1, "box": (4, 0, 14, 10), "confidence": 0.8},
+                                  0.43, {0: "sign", 1: "other"})
+            _write_diagnostic_tables(diag, {0: "sign", 1: "other"}, counts, [error],
+                                     [{"image": "1.png", "overlay": "images/1.jpg"}], 5)
+            write_csv(diag / "errors.csv", [error])
+            report = read_json(diag / "report.json")
+            report["localization_min_iou"] = 0.1
+            write_json(diag / "report.json", report)
+            archive = export_reports(root, Path(temporary) / "exports")
+            with zipfile.ZipFile(archive) as bundle:
+                names = bundle.namelist()
+                document = bundle.read("source-run/index.html").decode()
+                for text in ("Outcomes by true class", "100.0%", "N/A", "Wrong-class pairs", "Examples per class", "IoU=0.43", "localization_and_classification"):
+                    self.assertIn(text, document)
+                for target in re.findall(r'(?:src|href)="([^"]+)"', document):
+                    if target and not target.startswith("https://"):
+                        self.assertIn("source-run/" + unquote(target), names)
+                self.assertTrue(any(name.endswith("gt_error_rates.png") for name in names))
+                self.assertTrue(any(name.endswith("error_examples.csv") for name in names))
+
     def test_export_has_offline_links_and_excludes_weights_caches_training_charts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "source-run"

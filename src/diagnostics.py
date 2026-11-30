@@ -8,6 +8,7 @@ import multiprocessing
 import random
 import re
 import tempfile
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +27,8 @@ ERROR_FIELDS = (
     "image", "error_type", "ground_truth_class_id", "ground_truth_class",
     "predicted_class_id", "predicted_class", "confidence", "iou",
     "gt_x1", "gt_y1", "gt_x2", "gt_y2", "pred_x1", "pred_y1", "pred_x2", "pred_y2",
+    "localization_error", "classification_error", "prediction_subtype",
+    "gt_width", "gt_height", "gt_area_px2",
 )
 
 COLORS = {
@@ -33,7 +36,85 @@ COLORS = {
     "false_positive": (222, 48, 48),
     "false_negative": (238, 143, 24),
     "misclassification": (153, 67, 190),
+    "localization": (0, 130, 210),
+    "localization_and_classification": (190, 50, 130),
 }
+
+GT_OUTCOMES = ("true_positive", "false_negative", "localization", "misclassification",
+               "localization_and_classification")
+
+
+def diagnose_detections(ground_truths, predictions, iou_threshold=0.5, localization_min_iou=0.1):
+    """Extend standard matching with one-to-one, low-IoU diagnostic associations.
+
+    The low-IoU associations are heuristics, not evaluation matches.
+    """
+    if not 0 < localization_min_iou < iou_threshold <= 1:
+        raise ValueError("Require 0 < localization_min_iou < match_iou <= 1")
+    standard = match_detections(ground_truths, predictions, iou_threshold)
+    matches = [dict(item) for item in standard["matches"]]
+    remaining_gt = set(standard["unmatched_ground_truths"])
+    remaining_pred = set(standard["unmatched_predictions"])
+    candidates = []
+    for gi in sorted(remaining_gt):
+        for pi in sorted(remaining_pred):
+            overlap = box_iou(ground_truths[gi]["box"], predictions[pi]["box"])
+            if overlap >= localization_min_iou:
+                candidates.append((-overlap, gi, pi))
+    for negative_overlap, gi, pi in sorted(candidates):
+        if gi not in remaining_gt or pi not in remaining_pred:
+            continue
+        remaining_gt.remove(gi)
+        remaining_pred.remove(pi)
+        same_class = ground_truths[gi]["class_id"] == predictions[pi]["class_id"]
+        matches.append({"ground_truth_index": gi, "prediction_index": pi,
+                        "iou": -negative_overlap,
+                        "error_type": "localization" if same_class else "localization_and_classification"})
+    matched_gt = {item["ground_truth_index"] for item in matches}
+    duplicates = {pi for pi in remaining_pred if any(
+        box_iou(predictions[pi]["box"], ground_truths[gi]["box"]) >= iou_threshold
+        for gi in matched_gt)}
+    return {**standard, "matches": sorted(matches, key=lambda item: item["ground_truth_index"]),
+            "unmatched_ground_truths": sorted(remaining_gt),
+            "unmatched_predictions": sorted(remaining_pred),
+            "duplicate_predictions": sorted(duplicates)}
+
+
+def _write_diagnostic_tables(output_dir, names, class_counts, errors, image_rows, example_limit):
+    def write(name, records, fields):
+        with (output_dir / name).open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(records)
+
+    summaries = []
+    for class_id in sorted(set(names) | set(class_counts)):
+        counts = class_counts[class_id]
+        total = counts["gt_count"]
+        summaries.append({"class_id": class_id, "class_name": _class_name(class_id, names),
+                          "gt_count": total, **{key: counts[key] for key in GT_OUTCOMES},
+                          **{key + "_rate": counts[key] / total if total else "" for key in GT_OUTCOMES},
+                          **{key: counts[key] for key in ("extra_predictions", "duplicate_predictions", "tp", "fp", "fn")}})
+    fields = ("class_id", "class_name", "gt_count", *GT_OUTCOMES,
+              *(key + "_rate" for key in GT_OUTCOMES),
+              "extra_predictions", "duplicate_predictions", "tp", "fp", "fn")
+    write("class_error_summary.csv", summaries, fields)
+    confusion = Counter((row["ground_truth_class"], row["predicted_class"]) for row in errors
+                        if row["classification_error"])
+    write("class_confusions.csv", [{"ground_truth_class": gt, "predicted_class": pred, "count": count}
+                                   for (gt, pred), count in sorted(confusion.items())],
+          ("ground_truth_class", "predicted_class", "count"))
+    overlays = {row["image"]: row["overlay"] for row in image_rows}
+    groups = defaultdict(dict)
+    for row in errors:
+        class_id = row["ground_truth_class_id"] if row["ground_truth_class_id"] != "" else row["predicted_class_id"]
+        groups[class_id, row["error_type"]].setdefault(row["image"], row)
+    examples = []
+    for (class_id, kind), images in sorted(groups.items()):
+        for image_name in sorted(images)[:example_limit]:
+            examples.append({**images[image_name], "class_id": class_id,
+                             "class_name": _class_name(class_id, names), "overlay": overlays[image_name]})
+    write("error_examples.csv", examples, (*ERROR_FIELDS, "class_id", "class_name", "overlay"))
 
 
 def box_iou(first, second):
@@ -252,9 +333,13 @@ def _load_font(image_size):
 
 
 def _write_overlay(image_path, ground_truths, predictions, matching, names, destination):
+    status_labels = {"localization": "loc", "localization_and_classification": "loc+class"}
     gt_status = {}
     prediction_status = {}
+    gt_iou, pred_iou = {}, {}
     for match in matching["matches"]:
+        gt_iou[match["ground_truth_index"]] = match["iou"]
+        pred_iou[match["prediction_index"]] = match["iou"]
         gt_status[match["ground_truth_index"]] = match["error_type"]
         prediction_status[match["prediction_index"]] = match["error_type"]
     for index in matching["unmatched_ground_truths"]:
@@ -274,6 +359,10 @@ def _write_overlay(image_path, ground_truths, predictions, matching, names, dest
             label += " [missed]"
         elif status == "misclassification":
             label += " [wrong class]"
+        if status in {"localization", "localization_and_classification"}:
+            label += f" [{status_labels[status]}]"
+        if index in gt_iou:
+            label += f" IoU={gt_iou[index]:.2f}"
         _draw_box(
             draw, ground_truth["box"], label, COLORS[status], line_width, font, image.size,
             below=True,
@@ -282,9 +371,13 @@ def _write_overlay(image_path, ground_truths, predictions, matching, names, dest
         status = prediction_status[index]
         label = f"PRED {_class_name(prediction['class_id'], names)} {prediction['confidence']:.2f}"
         if status == "false_positive":
-            label += " [FP]"
+            label += " [duplicate]" if index in matching.get("duplicate_predictions", []) else " [extra]"
         elif status == "misclassification":
             label += " [wrong class]"
+        if status in {"localization", "localization_and_classification"}:
+            label += f" [{status_labels[status]}]"
+        if index in pred_iou:
+            label += f" IoU={pred_iou[index]:.2f}"
         _draw_box(draw, prediction["box"], label, COLORS[status], line_width, font, image.size)
     image.save(destination, format="JPEG", quality=92)
 
@@ -294,6 +387,10 @@ def _error_record(image_name, error_type, ground_truth=None, prediction=None, io
     record = {
         "image": image_name,
         "error_type": error_type,
+        "localization_error": error_type in {"localization", "localization_and_classification"},
+        "classification_error": error_type in {"misclassification", "localization_and_classification"},
+        "prediction_subtype": "",
+        "gt_width": "", "gt_height": "", "gt_area_px2": "",
         "ground_truth_class_id": "",
         "ground_truth_class": "",
         "predicted_class_id": "",
@@ -304,6 +401,9 @@ def _error_record(image_name, error_type, ground_truth=None, prediction=None, io
         "pred_x1": "", "pred_y1": "", "pred_x2": "", "pred_y2": "",
     }
     if ground_truth is not None:
+        x1, y1, x2, y2 = ground_truth["box"]
+        record.update(gt_width=round(x2-x1, 2), gt_height=round(y2-y1, 2),
+                      gt_area_px2=round((x2-x1)*(y2-y1), 2))
         record["ground_truth_class_id"] = ground_truth["class_id"]
         record["ground_truth_class"] = _class_name(ground_truth["class_id"], names)
         for key, value in zip(("gt_x1", "gt_y1", "gt_x2", "gt_y2"), ground_truth["box"]):
@@ -320,9 +420,9 @@ def _error_record(image_name, error_type, ground_truth=None, prediction=None, io
 def _error_records(image_name, ground_truths, predictions, matching, names):
     records = []
     for match in matching["matches"]:
-        if match["error_type"] == "misclassification":
+        if match["error_type"] != "true_positive":
             records.append(_error_record(
-                image_name, "misclassification",
+                image_name, match["error_type"],
                 ground_truths[match["ground_truth_index"]],
                 predictions[match["prediction_index"]], match["iou"], names,
             ))
@@ -330,6 +430,8 @@ def _error_records(image_name, ground_truths, predictions, matching, names):
         records.append(_error_record(
             image_name, "false_positive", prediction=predictions[index], names=names,
         ))
+        records[-1]["prediction_subtype"] = (
+            "duplicate" if index in matching.get("duplicate_predictions", []) else "other")
     for index in matching["unmatched_ground_truths"]:
         records.append(_error_record(
             image_name, "false_negative", ground_truth=ground_truths[index], names=names,
@@ -513,6 +615,12 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
         )
     confidence = float(cfg.diagnostic.conf)
     match_iou = float(cfg.diagnostic.match_iou)
+    localization_min_iou = float(getattr(cfg.diagnostic, "localization_min_iou", 0.1))
+    example_limit = int(getattr(cfg.diagnostic, "examples_per_error", 5))
+    if not 0 < localization_min_iou < match_iou <= 1:
+        raise ValueError("Require 0 < diagnostic.localization_min_iou < diagnostic.match_iou <= 1")
+    if example_limit < 0:
+        raise ValueError("diagnostic.examples_per_error must be nonnegative")
     devices = _diagnostic_device_ids(cfg.diagnostic.device)
     use_half = bool(cfg.diagnostic.amp) and devices[0] not in {"cpu", "mps"}
     if not 0.0 <= confidence <= 1.0:
@@ -575,6 +683,8 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
         (output_dir / "images").mkdir(exist_ok=True)
         image_summary_path = output_dir / "image_summary.csv"
         errors_path = output_dir / "errors.csv"
+        class_counts = defaultdict(Counter)
+        all_errors, image_rows = [], []
         totals = {
             "images": 0, "ground_truths": 0, "predictions": 0, "true_positives": 0,
             "false_positives": 0, "false_negatives": 0, "misclassifications": 0,
@@ -600,43 +710,69 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
                     label_dir / f"{image_path.stem}.txt", width, height
                 )
                 matching = match_detections(ground_truths, predictions, match_iou)
+                diagnostic_matching = diagnose_detections(ground_truths, predictions, match_iou, localization_min_iou)
+                for gt in ground_truths:
+                    class_counts[gt["class_id"]]["gt_count"] += 1
+                for item in diagnostic_matching["matches"]:
+                    class_counts[ground_truths[item["ground_truth_index"]]["class_id"]][item["error_type"]] += 1
+                for gi in diagnostic_matching["unmatched_ground_truths"]:
+                    class_counts[ground_truths[gi]["class_id"]]["false_negative"] += 1
+                for pi in diagnostic_matching["unmatched_predictions"]:
+                    counts = class_counts[predictions[pi]["class_id"]]
+                    counts["extra_predictions"] += 1
+                    counts["duplicate_predictions"] += int(pi in diagnostic_matching["duplicate_predictions"])
+                for item in matching["matches"]:
+                    actual = ground_truths[item["ground_truth_index"]]["class_id"]
+                    predicted = predictions[item["prediction_index"]]["class_id"]
+                    if item["error_type"] == "true_positive":
+                        class_counts[actual]["tp"] += 1
+                    else:
+                        class_counts[actual]["fn"] += 1
+                        class_counts[predicted]["fp"] += 1
+                for gi in matching["unmatched_ground_truths"]:
+                    class_counts[ground_truths[gi]["class_id"]]["fn"] += 1
+                for pi in matching["unmatched_predictions"]:
+                    class_counts[predictions[pi]["class_id"]]["fp"] += 1
                 records = _error_records(
-                    image_path.name, ground_truths, predictions, matching, names
+                    image_path.name, ground_truths, predictions, diagnostic_matching, names
                 )
                 error_count = len(records)
                 overlay = ""
                 if error_count or correct_remaining:
                     overlay_path = output_dir / "images" / f"{image_path.stem}.jpg"
                     _write_overlay(
-                        image_path, ground_truths, predictions, matching, names, overlay_path
+                        image_path, ground_truths, predictions, diagnostic_matching, names, overlay_path
                     )
                     overlay = (Path("images") / overlay_path.name).as_posix()
                     if not error_count:
                         correct_remaining -= 1
 
-                summary_writer.writerow({
+                image_row = {
                     "image": image_path.name,
                     "width": width,
                     "height": height,
                     "ground_truths": len(ground_truths),
                     "predictions": len(predictions),
                     "true_positives": matching["true_positives"],
-                    "false_positives": len(matching["unmatched_predictions"]),
-                    "false_negatives": len(matching["unmatched_ground_truths"]),
+                    "false_positives": len(predictions) - matching["true_positives"],
+                    "false_negatives": len(ground_truths) - matching["true_positives"],
                     "misclassifications": matching["misclassifications"],
                     "error_count": error_count,
                     "overlay": overlay,
                     "classes": "|".join(sorted({_class_name(item["class_id"], names) for item in ground_truths + predictions})),
                     "error_types": "|".join(sorted({item["error_type"] for item in records})),
-                })
+                }
+                summary_writer.writerow(image_row)
+                image_rows.append(image_row)
+                all_errors.extend(records)
                 errors_writer.writerows(records)
                 processed += 1
                 totals["images"] += 1
                 totals["ground_truths"] += len(ground_truths)
                 totals["predictions"] += len(predictions)
                 totals["true_positives"] += matching["true_positives"]
-                totals["false_positives"] += len(matching["unmatched_predictions"])
-                totals["false_negatives"] += len(matching["unmatched_ground_truths"])
+                totals["false_positives"] += len(predictions) - matching["true_positives"]
+                totals["false_negatives"] += len(ground_truths) - matching["true_positives"]
                 totals["misclassifications"] += matching["misclassifications"]
                 totals["error_events"] += error_count
                 if processed == 1 or processed % 100 == 0 or processed == len(image_paths):
@@ -646,12 +782,16 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
                     f"Model returned {processed} predictions for {len(image_paths)} validation images"
                 )
 
+        _write_diagnostic_tables(output_dir, names, class_counts, all_errors, image_rows, example_limit)
         report = {
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "checkpoint": str(reference),
             "validation_images": len(image_paths),
             "confidence_threshold": confidence,
             "matching_iou_threshold": match_iou,
+            "localization_min_iou": localization_min_iou,
+            "examples_per_error": example_limit,
+            "schema_version": 2,
             "nms_iou_threshold": float(inference.nms_iou),
             "max_detections": int(inference.max_detections),
             "device": ",".join(devices),
@@ -664,8 +804,10 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             "validation_split_sha256": split_hash,
             "totals": totals,
             "error_count_definition": (
-                "A class mismatch is counted as one diagnostic event. False positives and "
-                "false negatives are unmatched boxes; these triage totals are not mAP."
+                "GT outcomes are mutually exclusive diagnostic events. Low-IoU associations are heuristic. "
+                "FP/FN are standard class-aware counts: a localization or class error contributes "
+                "one FP and one FN. Missed means no association at the configured confidence; "
+                "these counts are not mAP."
             ),
             "output_dir": str(output_dir),
         }
