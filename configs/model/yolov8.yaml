@@ -11,6 +11,8 @@ fraction: 1.0
 # Optimizer and LR settings are omitted so Ultralytics 8.4.204 supplies defaults.
 train_args:
   tile: false
+  # Class-frequency weighting power: 0 disables, 0.25 is a mild starting point, 1 is full inverse frequency.
+  cls_pw: 0.0
   # Leave null to inherit the pinned Ultralytics defaults; override in YAML or CLI.
   optimizer: auto
   lr0: 0.01
