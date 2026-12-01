@@ -17,6 +17,36 @@ Preparation deduplicates identical same-class boxes and splits by street so ever
 
 Use a new data.prepared_dir when CSV, seed, validation fraction or split policy changes. Prepared image symlinks and absolute data.yaml paths are not portable report artifacts.
 
+### Optional same-class annotation cleaning
+
+Set `data.same_class_merge_iou=0.5` to group overlapping annotations within the same image and class. Every pair in a merged group must meet the threshold (complete linkage). Keep the original box with the highest mean IoU to the other unique boxes; ties keep the first source row. Exact duplicates do not add weight. Different-class annotations are retained for separate review. This is an annotation policy, independent of prediction NMS.
+
+Representatives of separate complete-link groups may still overlap above the threshold. EDA on the effective CSV reports these remaining pairs for inspection; cleaning does not repeatedly suppress them or merge chains that violate the group rule.
+
+```bash
+python train.py prepare_only=true \
+  data.root=/kaggle/input/datasets/ducmonday/zalo-traffic-sign/za_traffic_2020 \
+  data.prepared_dir=/kaggle/working/prepared_traffic_signs_clean_iou0p5 \
+  data.same_class_merge_iou=0.5
+```
+
+Pass the same data overrides when training. The Kaggle notebook sets `SAME_CLASS_MERGE_IOU = 0.5` and forwards it to preparation, smoke runs and training. Set it to `None` to retain the original exact-only policy. The source dataset remains read-only. Train/validation membership is computed **before** near-duplicate cleaning, using the same original annotations, seed and street policy. Optionally pass `data.split_manifest=/path/to/previous/split.json` to reuse a split with the same source CSV; image coverage and street separation are checked. Use a new prepared directory when changing the cleaning threshold.
+
+Cleaned preparation writes `effective_annotations.csv`, `cleaning_audit.csv`, per-class/per-image counts, `cleaning_review_samples.csv` (up to five merged groups per class and COCO size bin), and cleaning summaries. The audit maps every removed annotation to its final retained box, with original box IDs and CSV rows. Prepared data, training artifacts, validation and diagnostics share the effective annotation hash. Missing or changed snapshots are rejected; existing artifacts keep their original policy.
+
+Inspect the clean labels using the original input images:
+
+```bash
+python eda.py --data-root /kaggle/input/datasets/ducmonday/zalo-traffic-sign/za_traffic_2020 \
+  --annotation-csv /kaggle/working/prepared_traffic_signs_clean_iou0p5/effective_annotations.csv \
+  --output-dir /kaggle/working/eda_clean
+python visualize_image.py 10011 --data-root /kaggle/input/datasets/ducmonday/zalo-traffic-sign/za_traffic_2020 \
+  --annotation-csv /kaggle/working/prepared_traffic_signs_clean_iou0p5/effective_annotations.csv \
+  --output /kaggle/working/review_clean_10011.png
+```
+
+IoU-based grouping proposes removals; inspect random review samples before interpreting the cleaned dataset as corrected ground truth. Compare models on the same validation images **and** the same annotation policy. Existing source models cannot be evaluated against a changed policy through their original artifact context; train/publish a new run for the clean policy.
+
 ```bash
 python train.py prepare_only=true \
   data.root=/kaggle/input/<dataset>/za_traffic_2020 \

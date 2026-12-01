@@ -737,8 +737,10 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
     if not 0.0 < match_iou <= 1.0:
         raise ValueError("diagnostic.match_iou must be greater than 0 and at most 1")
 
+    from src.data import preparation_options
     data_yaml = prepared_yaml or prepare(
-        cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction
+        cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
+        **preparation_options(cfg.data)
     )
     image_paths, label_dir, names = _load_dataset(data_yaml)
     split_manifest_path = Path(data_yaml).parent / "split.json"
@@ -917,6 +919,9 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             "tile": cfg.diagnostic.tile,
             "class_names": {str(key): value for key, value in names.items()},
             "data_csv_sha256": preparation.get("csv_sha256"),
+            "effective_csv_sha256": preparation.get("effective_csv_sha256"),
+            "annotation_cleaning_policy": preparation.get("cleaning_policy"),
+            "same_class_merge_iou": preparation.get("same_class_merge_iou"),
             "split_seed": preparation.get("seed"),
             "validation_split_sha256": split_hash,
             "totals": totals,

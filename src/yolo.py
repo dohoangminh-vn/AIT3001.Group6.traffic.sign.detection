@@ -142,12 +142,17 @@ def _train(cfg):
     name = make_run_name(cfg.tracking.name, default_prefix=Path(cfg.model.weights).stem)
     save_dir = output / name
     checkpoint, previous = resolve_resume(str(cfg.resume), output / "downloads" / name) if cfg.resume else (None, None)
-    data_yaml = prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction)
+    from src.data import preparation_options
+    data_yaml = prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
+                        **preparation_options(cfg.data))
     prepared_dir = Path(cfg.data.prepared_dir).resolve()
     preparation = json.loads((prepared_dir / "split.json").read_text(encoding="utf-8"))["preparation"]
     # Compare dataset/split identity, allowing its mount path to change between sessions.
     data_key = {k: preparation[k] for k in
                 ("csv_sha256", "seed", "val_fraction", "split_policy")}
+    for key in ("cleaning_policy", "same_class_merge_iou", "effective_csv_sha256", "split_membership_sha256"):
+        if key in preparation:
+            data_key[key] = preparation[key]
     validation_ids = json.loads((prepared_dir / "split.json").read_text(encoding="utf-8"))["splits"]["val"]
     data_key["validation_split_sha256"] = hashlib.sha256(
         json.dumps(validation_ids, separators=(",", ":")).encode("utf-8")

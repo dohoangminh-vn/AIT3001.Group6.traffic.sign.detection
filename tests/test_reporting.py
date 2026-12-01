@@ -155,7 +155,9 @@ class ReportTests(unittest.TestCase):
             start = next((i for i, line in enumerate(lines) if re.match(r'# (?:RUN_DIR = train_run|run_command|RUN_NAME =)', line)), None)
             if start is not None:
                 uncommented = '\n'.join(line[2:] if line.startswith('# ') else line for line in lines[start:])
-                ast.parse(uncommented)
+                optional_tree = ast.parse(uncommented)
+                commands.extend(node.value for node in ast.walk(optional_tree)
+                                if isinstance(node, ast.Constant) and isinstance(node.value, str))
         for name in ("evaluate.py", "diagnose.py", "export_reports.py"):
             self.assertIn(name, commands)
             self.assertTrue(Path(name).is_file())

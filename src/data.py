@@ -13,6 +13,8 @@ from pathlib import Path
 import yaml
 from PIL import Image
 
+from src.annotation_cleaning import AUDIT_FIELDS, CLEANING_POLICY, clean_annotations, cleaning_reports, csv_text
+
 
 def resolve_data_root(root):
     """Accept either dataset parent or the traffic_train directory itself."""
@@ -138,8 +140,7 @@ def split_by_street(images, seed=42, val_fraction=0.2, restarts=1000):
     return train_ids, validation_ids, sorted(train_streets), sorted(best_validation_streets)
 
 
-def read_annotations(root, return_stats=False):
-    """Return deduplicated image records, class names, and optional audit counts."""
+def _read_annotation_data(root, annotation_csv=None):
     root = resolve_data_root(root)
     images, names, box_ids = {}, {}, set()
     seen_annotations = set()
@@ -148,9 +149,12 @@ def read_annotations(root, return_stats=False):
     stats = {"raw_annotation_count": 0, "unique_annotation_count": 0,
              "duplicate_annotations_removed": 0, "duplicate_groups": 0,
              "cross_class_bbox_conflicts": 0}
-    source = root / "traffic_train" / "annotation.csv"
+    source = Path(annotation_csv).expanduser().resolve() if annotation_csv else root / "traffic_train" / "annotation.csv"
+    records = []
     with source.open(encoding="utf-8-sig", newline="") as stream:
-        for line, row in enumerate(csv.DictReader(stream), 2):
+        reader = csv.DictReader(stream)
+        fields = reader.fieldnames
+        for line, row in enumerate(reader, 2):
             try:
                 image_id = int(row["image_id"])
                 street_id = int(row["street_id"])
@@ -181,6 +185,8 @@ def read_annotations(root, return_stats=False):
                     raise ValueError(f"Inconsistent class name for {category}")
                 names[category] = name
                 stats["raw_annotation_count"] += 1
+                records.append({"image_id": image_id, "category_id": category, "bbox": bbox,
+                                "source_row": line, "row": dict(row)})
                 annotation_key = (image_id, category, bbox)
                 geometry_key = (image_id, bbox)
                 previous_classes = geometry_classes.setdefault(geometry_key, set())
@@ -201,11 +207,57 @@ def read_annotations(root, return_stats=False):
         raise ValueError("Different image IDs must have unique filename stems")
     stats["duplicate_groups"] = len(duplicate_group_keys)
     stats["cross_class_bbox_conflicts"] = sum(len(categories) > 1 for categories in geometry_classes.values())
-    result = (images, [names[k] for k in range(1, 8)])
-    return (*result, stats) if return_stats else result
+    return images, [names[k] for k in range(1, 8)], stats, records, fields
 
 
-def prepare(root, prepared_dir, seed=42, val_fraction=0.2):
+def read_annotations(root, return_stats=False, annotation_csv=None):
+    """Read exact-deduplicated labels from the source or an explicit CSV snapshot."""
+    images, names, stats, _, _ = _read_annotation_data(root, annotation_csv)
+    return (images, names, stats) if return_stats else (images, names)
+
+
+def prepared_annotation_csv(root, prepared_dir):
+    """Resolve the effective ground truth; a missing/altered clean snapshot is an error."""
+    prepared_dir = Path(prepared_dir)
+    manifest = json.loads((prepared_dir / "split.json").read_text(encoding="utf-8"))
+    expected = manifest.get("preparation", {}).get("effective_csv_sha256")
+    if expected:
+        source = prepared_dir / "effective_annotations.csv"
+        if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != expected:
+            raise ValueError("Effective annotation snapshot is missing or differs from its manifest; rebuild prepared data")
+        return source
+    return resolve_data_root(root) / "traffic_train" / "annotation.csv"
+
+
+def preparation_options(data_cfg, expected_split=None):
+    threshold = getattr(data_cfg, "same_class_merge_iou", None)
+    manifest = getattr(data_cfg, "split_manifest", None)
+    if expected_split is not None and (threshold is not None or manifest is not None):
+        manifest = expected_split
+    return {"same_class_merge_iou": threshold, "split_manifest": manifest}
+
+
+def _reuse_split(images, split_manifest, csv_hash):
+    manifest = (split_manifest if isinstance(split_manifest, dict)
+                else json.loads(Path(split_manifest).expanduser().read_text(encoding="utf-8")))
+    source_hash = manifest.get("preparation", {}).get("csv_sha256")
+    if source_hash != csv_hash:
+        raise ValueError("Split manifest belongs to a different annotation CSV")
+    splits = manifest.get("splits", {})
+    train, val = splits.get("train", []), splits.get("val", [])
+    if (not isinstance(train, list) or not isinstance(val, list)
+            or not train or not val or any(type(image_id) is not int for image_id in train + val)
+            or len(set(train)) != len(train) or len(set(val)) != len(val)
+            or set(train) & set(val) or set(train) | set(val) != set(images)):
+        raise ValueError("Split manifest must partition every labeled image exactly once into nonempty train/val sets")
+    train_streets = {images[image_id]["street_id"] for image_id in train}
+    val_streets = {images[image_id]["street_id"] for image_id in val}
+    if train_streets & val_streets:
+        raise ValueError("Split manifest must not place the same street in train and validation")
+    return sorted(train), sorted(val), sorted(train_streets), sorted(val_streets)
+
+
+def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_iou=None, split_manifest=None):
     root, output = resolve_data_root(root), Path(prepared_dir).expanduser().resolve()
     if output == root or root in output.parents:
         raise ValueError("prepared_dir must be outside the source dataset")
@@ -214,9 +266,31 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2):
                  "seed": seed, "val_fraction": val_fraction, "format": 3,
                  "dedup_policy": "exact_image_bbox_class_v1",
                  "split_policy": "street_grouped_local_search_v1"}
-    images, names, annotation_stats = read_annotations(root, return_stats=True)
-    train_ids, val_ids, train_streets, val_streets = split_by_street(images, seed, val_fraction)
+    images, names, annotation_stats, records, fields = _read_annotation_data(root)
+    # Always balance the original, exact-deduplicated labels, before near-duplicate cleaning.
+    if split_manifest is None:
+        train_ids, val_ids, train_streets, val_streets = split_by_street(images, seed, val_fraction)
+    else:
+        train_ids, val_ids, train_streets, val_streets = _reuse_split(images, split_manifest, signature["csv_sha256"])
     split = {"train": train_ids, "val": val_ids}
+    effective_text = None
+    if same_class_merge_iou is not None:
+        retained, audit, near_stats = clean_annotations(records, same_class_merge_iou)
+        effective_text = csv_text(fields, [record["row"] for record in retained])
+        for image in images.values():
+            image["labels"] = []
+        for record in retained:
+            image = images[record["image_id"]]
+            image["labels"].append((record["category_id"] - 1,
+                                    *yolo_box(record["bbox"], image["width"], image["height"])))
+        annotation_stats["exact_unique_annotation_count"] = annotation_stats["unique_annotation_count"]
+        annotation_stats["unique_annotation_count"] = len(retained)
+        annotation_stats.update(near_stats)
+        signature.update({"cleaning_policy": CLEANING_POLICY, "same_class_merge_iou": float(same_class_merge_iou),
+                          "effective_csv_sha256": hashlib.sha256(effective_text.encode("utf-8")).hexdigest()})
+    if same_class_merge_iou is not None or split_manifest is not None:
+        signature.update({"format": 4, "split_membership_sha256": hashlib.sha256(
+            json.dumps(split, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()})
     def bbox_counts(image_ids):
         return [sum(1 for image_id in image_ids for label in images[image_id]["labels"]
                     if label[0] == class_id) for class_id in range(7)]
@@ -240,6 +314,8 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2):
                          "choose a new data.prepared_dir to rebuild it")
     if not reused and output.exists() and any(output.iterdir()):
         raise ValueError("Incomplete prepared directory; choose a new data.prepared_dir or remove it")
+    if reused and effective_text is not None:
+        prepared_annotation_csv(root, output)
 
     copied = False
     for subset, ids in split.items():
@@ -253,9 +329,13 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2):
                 raise FileNotFoundError(f"Missing source image: {src}")
             dst = image_dir / src.name
             label = label_dir / f"{src.stem}.txt"
+            label_text = "".join(f"{row[0]} " + " ".join(f"{v:.10f}" for v in row[1:]) + "\n"
+                                 for row in image["labels"])
             if reused:
                 if not dst.is_file() or not label.is_file():
                     raise ValueError(f"Prepared file missing: {dst} or {label}; rebuild prepared directory")
+                if effective_text is not None and label.read_text(encoding="utf-8") != label_text:
+                    raise ValueError(f"Prepared label differs from the effective annotation snapshot: {label}")
                 continue
             with Image.open(src) as opened:
                 if opened.size != (image["width"], image["height"]):
@@ -268,10 +348,7 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2):
                     warnings.warn("Symlinks unavailable; copying images into prepared directory instead")
                     copied = True
                 shutil.copyfile(src, dst)
-            label.write_text("".join(
-                f"{row[0]} " + " ".join(f"{v:.10f}" for v in row[1:]) + "\n"
-                for row in image["labels"]
-            ), encoding="utf-8")
+            label.write_text(label_text, encoding="utf-8")
 
     # Source-relative lists can also be consumed by future model backends.
     for subset, ids in split.items():
@@ -284,9 +361,37 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2):
                                             "val": "images/val", "names": names},
                                            allow_unicode=True, sort_keys=False), encoding="utf-8")
     if not reused:
+        if effective_text is not None:
+            (output / "effective_annotations.csv").write_bytes(effective_text.encode("utf-8"))
+            (output / "cleaning_audit.csv").write_text(csv_text(AUDIT_FIELDS, audit), encoding="utf-8", newline="")
+            tables, samples = cleaning_reports(records, retained, audit, seed)
+            for name, rows in tables.items():
+                (output / f"cleaning_by_{name}.csv").write_text(csv_text(list(rows[0]), rows), encoding="utf-8", newline="")
+            (output / "cleaning_review_samples.csv").write_text(
+                csv_text(AUDIT_FIELDS + ["size"], samples), encoding="utf-8", newline="")
+            summary = {"source_csv_sha256": signature["csv_sha256"],
+                       "effective_csv_sha256": signature["effective_csv_sha256"],
+                       "policy": CLEANING_POLICY, "same_class_merge_iou": float(same_class_merge_iou),
+                       "seed": seed, **annotation_stats}
+            (output / "cleaning_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            (output / "cleaning_summary.md").write_text(
+                "# Annotation cleaning\n\n"
+                f"- Policy: {CLEANING_POLICY}; same-class IoU >= {float(same_class_merge_iou):g}.\n"
+                f"- Raw annotations: {len(records):,}; exact duplicates removed: {annotation_stats['duplicate_annotations_removed']:,}.\n"
+                f"- Near-duplicate annotations removed: {near_stats['near_duplicate_annotations_removed']:,}; retained: {len(retained):,}.\n"
+                "- Train/validation membership is decided before near-duplicate cleaning.\n"
+                "- Every pair in a merged group meets the threshold; keep the original box with highest mean IoU.\n"
+                "- Representatives from separate complete-link groups can still overlap above the threshold. "
+                "Inspect residual pairs with EDA; the policy does not perform transitive or iterative suppression.\n"
+                "- Exact duplicates do not add weight; ties use the first source row. Different classes remain separate.\n"
+                "- Audit source rows include the CSV header. Exact-duplicate rows map to the final representative of their group.\n"
+                "- cleaning_review_samples.csv selects up to 5 groups per class and size bin with the configured seed.\n"
+                "- Compare original and effective_annotations.csv with visualize_image.py --annotation-csv.\n",
+                encoding="utf-8")
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"{'Reused' if reused else 'Prepared'} {len(train_ids)} train / {len(val_ids)} val images "
           f"({len(val_ids) / len(images):.1%} val across {len(val_streets)} streets); "
           f"removed {annotation_stats['duplicate_annotations_removed']} duplicate annotations, "
+          f"merged {annotation_stats.get('near_duplicate_annotations_removed', 0)} near-duplicate annotations, "
           f"found {annotation_stats['cross_class_bbox_conflicts']} same-box cross-class conflicts: {output}")
     return data_yaml

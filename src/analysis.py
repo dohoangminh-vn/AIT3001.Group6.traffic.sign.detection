@@ -59,12 +59,21 @@ def task_overrides():
     return list(HydraConfig.get().overrides.task) if HydraConfig.initialized() else []
 
 
+def _copy_split_context(prepared_dir, destination):
+    prepared_dir, destination = Path(prepared_dir), Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in ("split.json", "train.txt", "val.txt"):
+        shutil.copyfile(prepared_dir / name, destination / name)
+    for name in ("effective_annotations.csv", "cleaning_audit.csv", "cleaning_by_class.csv", "cleaning_by_image.csv",
+                 "cleaning_review_samples.csv", "cleaning_summary.json", "cleaning_summary.md"):
+        if (prepared_dir / name).is_file():
+            shutil.copyfile(prepared_dir / name, destination / name)
+
+
 def initialize_run(directory, cfg, run):
     """Save portable metadata before training, without environment secrets."""
     directory = Path(directory)
-    (directory / "split").mkdir(exist_ok=True)
-    for name in ("split.json", "train.txt", "val.txt"):
-        shutil.copyfile(Path(cfg.data.prepared_dir) / name, directory / "split" / name)
+    _copy_split_context(cfg.data.prepared_dir, directory / "split")
     OmegaConf.save(OmegaConf.create(OmegaConf.to_container(cfg, resolve=True)), directory / "resolved_config.yaml")
     OmegaConf.save(OmegaConf.create(task_overrides()), directory / "overrides.yaml")
     try:
@@ -90,6 +99,7 @@ def initialize_run(directory, cfg, run):
         "entity": run.entity, "project": run.project, "wandb_url": run.url,
         "backend": cfg.model.backend, "git_commit": commit,
         "artifact_uri": None, "stages": {"training": {"status": "running"}},
+        "annotation_preparation": read_json(Path(cfg.data.prepared_dir) / "split.json")["preparation"],
     })
 
 
@@ -239,21 +249,24 @@ def resolve_analysis(cfg, section="evaluation"):
 
 
 def prepare_analysis(cfg, expected):
-    from src.data import prepare
-    data_yaml = prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction)
+    from src.data import preparation_options, prepare
+    data_yaml = prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
+                        **preparation_options(cfg.data, expected))
     actual = read_json(Path(data_yaml).parent / "split.json")
     if expected is not None and (
         actual["preparation"]["csv_sha256"] != expected["preparation"]["csv_sha256"]
         or split_hash(actual) != split_hash(expected)
+        or ("train" in expected["splits"] and actual["splits"].get("train") != expected["splits"]["train"])
+        or any(actual["preparation"].get(key) != expected["preparation"].get(key)
+               for key in ("cleaning_policy", "same_class_merge_iou", "effective_csv_sha256"))
     ):
-        raise ValueError("Dataset CSV or validation split differs from the training run")
+        raise ValueError("Dataset CSV, cleaning policy or validation split differs from the training run")
     root = Path(cfg.analysis.run_dir)
-    (root / "split").mkdir(parents=True, exist_ok=True)
-    for name in ("split.json", "train.txt", "val.txt"):
-        shutil.copyfile(Path(data_yaml).parent / name, root / "split" / name)
+    _copy_split_context(Path(data_yaml).parent, root / "split")
     manifest_path = analysis_manifest_path(root, cfg)
     manifest = read_json(manifest_path)
     manifest["validation_split_sha256"] = split_hash(actual)
+    manifest["annotation_preparation"] = actual["preparation"]
     write_json(manifest_path, manifest)
     return data_yaml
 
