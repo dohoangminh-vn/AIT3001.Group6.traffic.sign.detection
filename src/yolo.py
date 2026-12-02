@@ -150,7 +150,8 @@ def _train(cfg):
     # Compare dataset/split identity, allowing its mount path to change between sessions.
     data_key = {k: preparation[k] for k in
                 ("csv_sha256", "seed", "val_fraction", "split_policy")}
-    for key in ("cleaning_policy", "same_class_merge_iou", "effective_csv_sha256", "split_membership_sha256"):
+    for key in ("cleaning_policy", "same_class_merge_iou", "effective_csv_sha256", "split_membership_sha256",
+                "annotation_corrections_policy", "annotation_corrections_sha256", "annotation_corrections_manifest_sha256"):
         if key in preparation:
             data_key[key] = preparation[key]
     validation_ids = json.loads((prepared_dir / "split.json").read_text(encoding="utf-8"))["splits"]["val"]

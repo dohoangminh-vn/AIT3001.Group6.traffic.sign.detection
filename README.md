@@ -47,6 +47,50 @@ python visualize_image.py 10011 --data-root /kaggle/input/datasets/ducmonday/zal
 
 IoU-based grouping proposes removals; inspect random review samples before interpreting the cleaned dataset as corrected ground truth. Compare models on the same validation images **and** the same annotation policy. Existing source models cannot be evaluated against a changed policy through their original artifact context; train/publish a new run for the clean policy.
 
+Cross-class EDA filters each pair by its own IoU, with no whole-image exclusion. `cross_class_overlap_pairs.csv` contains IoU >= 0.75; `cross_class_overlap_050_to_075_pairs.csv` contains 0.50 <= IoU < 0.75, including lower-IoU pairs in images that also have a strong pair. `cross_class_overlap_ge_050_pairs.csv` is the complete union at IoU >= 0.50. The corresponding image CSVs summarize each group; image counts can overlap between bands. Earlier versions of the `ge_050` files excluded entire images in the strong group; regenerate EDA to obtain the complete lists.
+
+### Manual cross-class annotation review (local to Kaggle)
+
+Export candidates from an existing prepared dataset **before** manual corrections. The source images and CSV remain read-only:
+
+```bash
+python review_annotations.py --data-root archive/za_traffic_2020 \
+  --prepared-dir data/za_traffic_clean_iou050 \
+  --patch-dir annotation_patches/cross_class_v1 \
+  --output-dir outputs/annotation_review/cross_class_v1 --iou 0.5
+```
+
+Open `outputs/annotation_review/cross_class_v1/index.html`. Each image has an overview and each overlapping pair has three equally scaled crops: the original without boxes, the first box alone, and the second box alone. Headers identify the real `box_id`, source category ID and class name, including when boxes coincide exactly. One box can appear in several pair panels but has only one decision row.
+
+The report shows counts by pair-IoU band, lists lower-IoU pairs even in images with strong overlaps, and exports the complete `pairs.csv`. To refresh the report/images for the same review after a code update, rerun the export command with `--refresh-report`. It verifies the review manifest and preserves the decision CSV and manifest byte-for-byte, including decisions already entered. Changing the input snapshot, review threshold or candidate set requires a new review package.
+
+Edit `annotation_patches/cross_class_v1/decisions.csv` in a UTF-8 CSV editor. Leave the identity/class columns intact and fill every `action`:
+
+| action | Meaning | new_category_id |
+|---|---|---|
+| `keep` | Retain the current annotation | Empty |
+| `delete` | Remove this annotation | Empty |
+| `relabel` | Keep its original coordinates and assign the correct class | Source category ID **1–7**, as listed in the review |
+
+Use `note` to record the reason. The default `pending`, missing/duplicate rows, unknown IDs, stale class values and invalid categories stop preparation. If two annotations describe one sign, explicitly delete the redundant box; changing a class never triggers another automatic merge. Exact duplicates created by a decision and deletion of all annotations of an image are rejected.
+
+The sibling `decisions.manifest.json` pins the source CSV hash, pre-correction snapshot hash, cleaning threshold, candidate boxes and reviewed split, without machine-specific paths. Keep it unchanged. Commit **only the reviewed CSV and its manifest** under `annotation_patches/` alongside the implementation; keep generated review images under `outputs/`. Export refuses to overwrite existing review destinations. Use a new version directory when starting another review.
+
+Apply the reviewed package locally or on Kaggle:
+
+```bash
+python train.py prepare_only=true data.root=archive/za_traffic_2020 \
+  data.prepared_dir=data/za_traffic_clean_iou050_review_v1 \
+  data.same_class_merge_iou=0.5 \
+  data.annotation_corrections=annotation_patches/cross_class_v1/decisions.csv
+```
+
+Preparation validates the hashes and reuses the review's original street split; an explicit `data.split_manifest` must have the same membership. It applies decisions **after** automatic same-class cleaning, then writes the final `effective_annotations.csv`, YOLO labels, `annotation_corrections_audit.csv`, correction counts, and a copy of the decision package. The existing `cleaning_by_*.csv` tables and removal audit describe the automatic stage before manual decisions. Never edit an existing prepared snapshot or its YOLO labels directly; changing decisions requires a new `data.prepared_dir`.
+
+In `notebooks/kaggle_pipeline.ipynb`, set `ANNOTATION_CORRECTIONS = 'annotation_patches/cross_class_v1/decisions.csv'` after committing the completed review, and checkout that commit with `REPO_REF`. The notebook forwards this option to prepare, smoke, train and resume and gives the prepared directory a patch-version suffix. The default `None` preserves the previous behavior; incomplete reviews cannot start training.
+
+Training artifacts include the decision package, audit, final annotation snapshot and hashes. Both `evaluate.py` and `diagnose.py` restore the artifact's decisions when rebuilding data in a fresh Kaggle session, rather than using a training-machine path or the latest repository patch. A missing or changed decision package is an error. Old artifacts retain their original policy. Comparing an old model against newly corrected ground truth requires a separate explicit evaluation workflow; normal artifact evaluation deliberately enforces the training run's annotation identity.
+
 ```bash
 python train.py prepare_only=true \
   data.root=/kaggle/input/<dataset>/za_traffic_2020 \

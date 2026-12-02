@@ -922,6 +922,8 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             "effective_csv_sha256": preparation.get("effective_csv_sha256"),
             "annotation_cleaning_policy": preparation.get("cleaning_policy"),
             "same_class_merge_iou": preparation.get("same_class_merge_iou"),
+            "annotation_corrections_policy": preparation.get("annotation_corrections_policy"),
+            "annotation_corrections_sha256": preparation.get("annotation_corrections_sha256"),
             "split_seed": preparation.get("seed"),
             "validation_split_sha256": split_hash,
             "totals": totals,

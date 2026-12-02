@@ -96,6 +96,8 @@ class EdaTests(unittest.TestCase):
             ("cross_class_overlap_images.csv", ["image_id", "pair_count", "iou_min", "iou_max"]),
             ("cross_class_overlap_ge_050_pairs.csv", ["image_id", "iou", "first_source_row"]),
             ("cross_class_overlap_ge_050_images.csv", ["image_id", "pair_count", "iou_min", "iou_max"]),
+            ("cross_class_overlap_050_to_075_pairs.csv", ["image_id", "iou", "first_box_id"]),
+            ("cross_class_overlap_050_to_075_images.csv", ["image_id", "pair_count", "iou_min", "iou_max"]),
         ):
             with self.subTest(name=name):
                 columns, rows = self.read_csv(name)
@@ -108,12 +110,12 @@ class EdaTests(unittest.TestCase):
         self.assertEqual(result["cross_class_overlap_ge_050_pairs"], 0)
         self.assertEqual(result["cross_class_overlap_ge_050_images"], 0)
 
-    def test_additional_inspection_excludes_whole_strong_overlap_images(self):
+    def test_cross_class_inspection_retains_lower_pairs_in_strong_overlap_images(self):
         self.write_annotations([
             (1, 1, [0, 0, 5, 4]),
-            (1, 2, [0, 0, 3, 4]),      # IoU 0.60, but this entire image is excluded.
+            (1, 2, [0, 0, 3, 4]),      # IoU 0.60 must remain despite a strong pair in this image.
             (1, 1, [20, 0, 4, 4]),
-            (1, 3, [20, 0, 3, 4]),     # Separate pair at exactly 0.75 triggers exclusion.
+            (1, 3, [20, 0, 3, 4]),     # Separate pair at exactly 0.75 belongs only to the high band.
             (10, 1, [0, 0, 5, 4]),
             (10, 2, [0, 0, 3, 4]),     # IoU 0.60.
             (10, 2, [0.0, 0, 3, 4]),   # Exact duplicate must not add a pair.
@@ -128,11 +130,19 @@ class EdaTests(unittest.TestCase):
         self.assertEqual(result["duplicates_removed"], 1)
         self.assertEqual(result["cross_class_overlap_pairs"], 1)
         self.assertEqual(result["cross_class_overlap_images"], 1)
-        self.assertEqual(result["cross_class_overlap_ge_050_pairs"], 4)
-        self.assertEqual(result["cross_class_overlap_ge_050_images"], 3)
+        self.assertEqual(result["cross_class_overlap_ge_050_pairs"], 6)
+        self.assertEqual(result["cross_class_overlap_ge_050_images"], 4)
+        self.assertEqual(result["cross_class_overlap_050_to_075_pairs"], 5)
+        self.assertEqual(result["cross_class_overlap_050_to_075_images"], 4)
         _, pairs = self.read_csv("cross_class_overlap_ge_050_pairs.csv")
-        self.assertEqual([float(pair["iou"]) for pair in pairs], [0.7, 0.6, 0.6, 0.5])
-        self.assertEqual({pair["image_id"] for pair in pairs}, {"2", "3", "10"})
+        self.assertEqual([float(pair["iou"]) for pair in pairs], [0.75, 0.7, 0.6, 0.6, 0.6, 0.5])
+        self.assertEqual({pair["image_id"] for pair in pairs}, {"1", "2", "3", "10"})
+        _, lower_pairs = self.read_csv("cross_class_overlap_050_to_075_pairs.csv")
+        self.assertEqual([float(pair["iou"]) for pair in lower_pairs], [0.7, 0.6, 0.6, 0.6, 0.5])
+        _, high_pairs = self.read_csv("cross_class_overlap_pairs.csv")
+        key = lambda row: (row["image_id"], row["first_box_id"], row["second_box_id"])
+        self.assertEqual({key(row) for row in pairs}, {key(row) for row in high_pairs + lower_pairs})
+        self.assertTrue({key(row) for row in high_pairs}.isdisjoint({key(row) for row in lower_pairs}))
         with self.source.open(encoding="utf-8", newline="") as stream:
             source_rows = list(csv.DictReader(stream))
         for pair in pairs:
@@ -143,20 +153,21 @@ class EdaTests(unittest.TestCase):
                 self.assertEqual(pair[f"{prefix}_box_id"], source["box_id"])
                 self.assertEqual(pair[f"{prefix}_source_category_id"], source["category_id"])
         _, images = self.read_csv("cross_class_overlap_ge_050_images.csv")
-        self.assertEqual([row["image_id"] for row in images], ["2", "3", "10"])
-        self.assertEqual([int(row["pair_count"]) for row in images], [1, 1, 2])
-        self.assertEqual(float(images[1]["iou_min"]), 0.5)
-        self.assertEqual(float(images[1]["iou_max"]), 0.5)
-        self.assertEqual(float(images[2]["iou_min"]), 0.6)
-        self.assertEqual(float(images[2]["iou_max"]), 0.7)
+        self.assertEqual([row["image_id"] for row in images], ["1", "2", "3", "10"])
+        self.assertEqual([int(row["pair_count"]) for row in images], [2, 1, 1, 2])
+        self.assertEqual(float(images[0]["iou_min"]), 0.6)
+        self.assertEqual(float(images[0]["iou_max"]), 0.75)
+        self.assertEqual(float(images[2]["iou_min"]), 0.5)
+        self.assertEqual(float(images[2]["iou_max"]), 0.5)
+        _, lower_images = self.read_csv("cross_class_overlap_050_to_075_images.csv")
+        self.assertEqual([int(row["pair_count"]) for row in lower_images], [1, 1, 1, 2])
         summary = (self.output / "summary.md").read_text(encoding="utf-8")
-        self.assertIn("Excluded previously inspected images: 1", summary)
-        self.assertIn("5 different-class pairs have 0.50 <= IoU < 0.75; 1 of these pairs are excluded", summary)
-        self.assertIn("Remaining for inspection: 4 pairs across 3 images.", summary)
-        self.assertIn("Image IDs: 10, 2, 3.", summary)
-        self.assertIn("Image IDs: 3, 2, 10.", summary)
+        self.assertIn("No images are excluded", summary)
+        self.assertIn("Images appearing in both cross-class bands: 1", summary)
+        self.assertIn("Complete review: 6 pairs across 4 images.", summary)
+        self.assertIn("| 1 | 0 | 1 | 0.600000 | yes |", summary)
         self.assertIn("IoU exactly 0.50 is included", summary)
-        self.assertIn("(1 remaining different-class pairs).", summary)
+        self.assertIn("(1 different-class pairs).", summary)
         self.assertEqual(self.source.read_bytes(), original)
 
     def test_same_class_inspection_separates_pairs_and_allows_shared_images(self):

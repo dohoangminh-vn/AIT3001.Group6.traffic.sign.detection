@@ -9,6 +9,7 @@ data:
   image_size: 640
   val_fraction: 0.2
   same_class_merge_iou: null  # Set 0.5 to enable complete-link grouping and medoid selection.
+  annotation_corrections: null  # Reviewed decisions.csv with its sibling decisions.manifest.json.
   split_manifest: null  # Optional existing split.json; otherwise split before near-duplicate cleaning.
 augmentation:
   enabled: true

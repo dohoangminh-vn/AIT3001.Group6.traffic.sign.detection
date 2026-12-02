@@ -14,6 +14,9 @@ import yaml
 from PIL import Image
 
 from src.annotation_cleaning import AUDIT_FIELDS, CLEANING_POLICY, clean_annotations, cleaning_reports, csv_text
+from src.annotation_corrections import (
+    CORRECTION_AUDIT_FIELDS, apply_corrections, exact_records, load_corrections,
+)
 
 
 def resolve_data_root(root):
@@ -232,9 +235,11 @@ def prepared_annotation_csv(root, prepared_dir):
 def preparation_options(data_cfg, expected_split=None):
     threshold = getattr(data_cfg, "same_class_merge_iou", None)
     manifest = getattr(data_cfg, "split_manifest", None)
-    if expected_split is not None and (threshold is not None or manifest is not None):
+    corrections = getattr(data_cfg, "annotation_corrections", None)
+    if expected_split is not None and (threshold is not None or manifest is not None or corrections is not None):
         manifest = expected_split
-    return {"same_class_merge_iou": threshold, "split_manifest": manifest}
+    return {"same_class_merge_iou": threshold, "split_manifest": manifest,
+            "annotation_corrections": corrections}
 
 
 def _reuse_split(images, split_manifest, csv_hash):
@@ -257,7 +262,8 @@ def _reuse_split(images, split_manifest, csv_hash):
     return sorted(train), sorted(val), sorted(train_streets), sorted(val_streets)
 
 
-def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_iou=None, split_manifest=None):
+def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_iou=None,
+            split_manifest=None, annotation_corrections=None):
     root, output = resolve_data_root(root), Path(prepared_dir).expanduser().resolve()
     if output == root or root in output.parents:
         raise ValueError("prepared_dir must be outside the source dataset")
@@ -267,6 +273,11 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
                  "dedup_policy": "exact_image_bbox_class_v1",
                  "split_policy": "street_grouped_local_search_v1"}
     images, names, annotation_stats, records, fields = _read_annotation_data(root)
+    patch = load_corrections(annotation_corrections) if annotation_corrections is not None else None
+    if patch is not None and split_manifest is None:
+        split_manifest = patch["manifest"].get("split_manifest")
+        if split_manifest is None:
+            raise ValueError("Annotation corrections are missing the reviewed split manifest")
     # Always balance the original, exact-deduplicated labels, before near-duplicate cleaning.
     if split_manifest is None:
         train_ids, val_ids, train_streets, val_streets = split_by_street(images, seed, val_fraction)
@@ -276,6 +287,17 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
     effective_text = None
     if same_class_merge_iou is not None:
         retained, audit, near_stats = clean_annotations(records, same_class_merge_iou)
+        automatic_retained = retained
+        annotation_stats["exact_unique_annotation_count"] = annotation_stats["unique_annotation_count"]
+        annotation_stats.update(near_stats)
+        signature.update({"cleaning_policy": CLEANING_POLICY, "same_class_merge_iou": float(same_class_merge_iou)})
+    if patch is not None:
+        base_records = retained if same_class_merge_iou is not None else exact_records(records)
+        retained, correction_audit, correction_stats = apply_corrections(
+            base_records, fields, names, patch, signature["csv_sha256"], same_class_merge_iou, split)
+        annotation_stats.update(correction_stats)
+        signature.update(patch["identity"])
+    if same_class_merge_iou is not None or patch is not None:
         effective_text = csv_text(fields, [record["row"] for record in retained])
         for image in images.values():
             image["labels"] = []
@@ -283,14 +305,13 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
             image = images[record["image_id"]]
             image["labels"].append((record["category_id"] - 1,
                                     *yolo_box(record["bbox"], image["width"], image["height"])))
-        annotation_stats["exact_unique_annotation_count"] = annotation_stats["unique_annotation_count"]
         annotation_stats["unique_annotation_count"] = len(retained)
-        annotation_stats.update(near_stats)
-        signature.update({"cleaning_policy": CLEANING_POLICY, "same_class_merge_iou": float(same_class_merge_iou),
-                          "effective_csv_sha256": hashlib.sha256(effective_text.encode("utf-8")).hexdigest()})
+        signature["effective_csv_sha256"] = hashlib.sha256(effective_text.encode("utf-8")).hexdigest()
     if same_class_merge_iou is not None or split_manifest is not None:
         signature.update({"format": 4, "split_membership_sha256": hashlib.sha256(
             json.dumps(split, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()})
+    if patch is not None:
+        signature["format"] = 5
     def bbox_counts(image_ids):
         return [sum(1 for image_id in image_ids for label in images[image_id]["labels"]
                     if label[0] == class_id) for class_id in range(7)]
@@ -316,6 +337,12 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
         raise ValueError("Incomplete prepared directory; choose a new data.prepared_dir or remove it")
     if reused and effective_text is not None:
         prepared_annotation_csv(root, output)
+    if reused and patch is not None:
+        for name, expected_bytes in (("decisions.csv", patch["csv_bytes"]),
+                                     ("decisions.manifest.json", patch["manifest_bytes"])):
+            saved = output / "annotation_corrections" / name
+            if not saved.is_file() or saved.read_bytes() != expected_bytes:
+                raise ValueError("Prepared annotation corrections are missing or altered; rebuild prepared data")
 
     copied = False
     for subset, ids in split.items():
@@ -363,8 +390,9 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
     if not reused:
         if effective_text is not None:
             (output / "effective_annotations.csv").write_bytes(effective_text.encode("utf-8"))
+        if same_class_merge_iou is not None:
             (output / "cleaning_audit.csv").write_text(csv_text(AUDIT_FIELDS, audit), encoding="utf-8", newline="")
-            tables, samples = cleaning_reports(records, retained, audit, seed)
+            tables, samples = cleaning_reports(records, automatic_retained, audit, seed)
             for name, rows in tables.items():
                 (output / f"cleaning_by_{name}.csv").write_text(csv_text(list(rows[0]), rows), encoding="utf-8", newline="")
             (output / "cleaning_review_samples.csv").write_text(
@@ -388,10 +416,22 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
                 "- cleaning_review_samples.csv selects up to 5 groups per class and size bin with the configured seed.\n"
                 "- Compare original and effective_annotations.csv with visualize_image.py --annotation-csv.\n",
                 encoding="utf-8")
+        if patch is not None:
+            corrections_dir = output / "annotation_corrections"
+            corrections_dir.mkdir()
+            (corrections_dir / "decisions.csv").write_bytes(patch["csv_bytes"])
+            (corrections_dir / "decisions.manifest.json").write_bytes(patch["manifest_bytes"])
+            (output / "annotation_corrections_audit.csv").write_text(
+                csv_text(CORRECTION_AUDIT_FIELDS, correction_audit), encoding="utf-8", newline="")
+            (output / "annotation_corrections_summary.json").write_text(
+                json.dumps({**patch["identity"], **correction_stats,
+                            "effective_csv_sha256": signature["effective_csv_sha256"]}, indent=2), encoding="utf-8")
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"{'Reused' if reused else 'Prepared'} {len(train_ids)} train / {len(val_ids)} val images "
           f"({len(val_ids) / len(images):.1%} val across {len(val_streets)} streets); "
           f"removed {annotation_stats['duplicate_annotations_removed']} duplicate annotations, "
           f"merged {annotation_stats.get('near_duplicate_annotations_removed', 0)} near-duplicate annotations, "
+          f"manually deleted {annotation_stats.get('manual_annotations_deleted', 0)} / "
+          f"relabeled {annotation_stats.get('manual_annotations_relabeled', 0)}, "
           f"found {annotation_stats['cross_class_bbox_conflicts']} same-box cross-class conflicts: {output}")
     return data_yaml

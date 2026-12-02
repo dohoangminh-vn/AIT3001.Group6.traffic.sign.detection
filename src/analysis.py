@@ -65,9 +65,25 @@ def _copy_split_context(prepared_dir, destination):
     for name in ("split.json", "train.txt", "val.txt"):
         shutil.copyfile(prepared_dir / name, destination / name)
     for name in ("effective_annotations.csv", "cleaning_audit.csv", "cleaning_by_class.csv", "cleaning_by_image.csv",
-                 "cleaning_review_samples.csv", "cleaning_summary.json", "cleaning_summary.md"):
+                 "cleaning_review_samples.csv", "cleaning_summary.json", "cleaning_summary.md",
+                 "annotation_corrections_audit.csv", "annotation_corrections_summary.json"):
         if (prepared_dir / name).is_file():
             shutil.copyfile(prepared_dir / name, destination / name)
+    if (prepared_dir / "annotation_corrections").is_dir():
+        shutil.copytree(prepared_dir / "annotation_corrections", destination / "annotation_corrections",
+                        dirs_exist_ok=True)
+
+
+def _restore_annotation_corrections(cfg, expected, split_context):
+    """Use the artifact's immutable decisions instead of a training-machine path."""
+    if not expected.get("preparation", {}).get("annotation_corrections_policy"):
+        return
+    from src.annotation_corrections import load_corrections
+    path = Path(split_context) / "annotation_corrections" / "decisions.csv"
+    patch = load_corrections(path)
+    if any(expected["preparation"].get(key) != value for key, value in patch["identity"].items()):
+        raise ValueError("Artifact annotation corrections differ from the training manifest")
+    OmegaConf.update(cfg, "data.annotation_corrections", str(path.resolve()), force_add=True)
 
 
 def initialize_run(directory, cfg, run):
@@ -213,6 +229,9 @@ def resolve_analysis(cfg, section="evaluation"):
         saved = OmegaConf.load(source / "resolved_config.yaml")
         cfg = _merge_source_config(cfg, saved)
         expected = read_json(source / "split" / "split.json")
+        # Old artifacts have no correction policy, even if today's CLI enables one.
+        OmegaConf.update(cfg, "data.annotation_corrections", None, force_add=True)
+        _restore_annotation_corrections(cfg, expected, source / "split")
     else:
         expected = None
 
@@ -250,6 +269,8 @@ def resolve_analysis(cfg, section="evaluation"):
 
 def prepare_analysis(cfg, expected):
     from src.data import preparation_options, prepare
+    if expected is not None and expected.get("preparation", {}).get("annotation_corrections_policy"):
+        _restore_annotation_corrections(cfg, expected, Path(cfg.analysis.run_dir) / "split")
     data_yaml = prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
                         **preparation_options(cfg.data, expected))
     actual = read_json(Path(data_yaml).parent / "split.json")
@@ -258,7 +279,9 @@ def prepare_analysis(cfg, expected):
         or split_hash(actual) != split_hash(expected)
         or ("train" in expected["splits"] and actual["splits"].get("train") != expected["splits"]["train"])
         or any(actual["preparation"].get(key) != expected["preparation"].get(key)
-               for key in ("cleaning_policy", "same_class_merge_iou", "effective_csv_sha256"))
+               for key in ("cleaning_policy", "same_class_merge_iou", "effective_csv_sha256",
+                           "annotation_corrections_policy", "annotation_corrections_sha256",
+                           "annotation_corrections_manifest_sha256"))
     ):
         raise ValueError("Dataset CSV, cleaning policy or validation split differs from the training run")
     root = Path(cfg.analysis.run_dir)

@@ -251,19 +251,17 @@ def analyze(root, output_dir, annotation_csv=None):
                                         row["first_category_id"], row["second_category_id"]))
     cross_class_overlap_pairs.sort(key=lambda row: (-row["iou"], int(row["image_id"]),
                                                     row["first_source_row"], row["second_source_row"]))
+    cross_class_review_pairs = cross_class_overlap_pairs
+    cross_class_review_images = _overlap_image_rows(cross_class_review_pairs)
     cross_class_lower_pairs = [pair for pair in cross_class_overlap_pairs
                                if pair["iou"] < CROSS_CLASS_OVERLAP_THRESHOLD]
     cross_class_overlap_pairs = [pair for pair in cross_class_overlap_pairs
                                  if pair["iou"] >= CROSS_CLASS_OVERLAP_THRESHOLD]
     cross_class_overlap_images = _overlap_image_rows(cross_class_overlap_pairs)
-    inspected_image_ids = {row["image_id"] for row in cross_class_overlap_images}
-    cross_class_additional_pairs = [pair for pair in cross_class_lower_pairs
-                                    if pair["image_id"] not in inspected_image_ids]
-    cross_class_additional_images = _overlap_image_rows(cross_class_additional_pairs)
-    excluded_lower_image_ids = sorted({pair["image_id"] for pair in cross_class_lower_pairs
-                                      if pair["image_id"] in inspected_image_ids},
-                                     key=lambda value: (int(value), value))
-    boundary_pairs = [pair for pair in cross_class_additional_pairs
+    cross_class_lower_images = _overlap_image_rows(cross_class_lower_pairs)
+    cross_class_shared_image_ids = ({row["image_id"] for row in cross_class_overlap_images}
+                                    & {row["image_id"] for row in cross_class_lower_images})
+    boundary_pairs = [pair for pair in cross_class_lower_pairs
                       if pair["iou"] == CROSS_CLASS_INSPECTION_THRESHOLD]
     same_class_review_pairs.sort(key=lambda row: (-row["iou"], int(row["image_id"]),
                                                   row["first_source_row"], row["second_source_row"]))
@@ -379,7 +377,8 @@ def analyze(root, output_dir, annotation_csv=None):
     ]
     for prefix, pairs, image_summary in (
         ("cross_class_overlap", cross_class_overlap_pairs, cross_class_overlap_images),
-        ("cross_class_overlap_ge_050", cross_class_additional_pairs, cross_class_additional_images),
+        ("cross_class_overlap_ge_050", cross_class_review_pairs, cross_class_review_images),
+        ("cross_class_overlap_050_to_075", cross_class_lower_pairs, cross_class_lower_images),
         ("same_class_overlap", same_class_overlap_pairs, same_class_overlap_images),
         ("same_class_overlap_050_to_075", same_class_lower_pairs, same_class_lower_images),
     ):
@@ -497,27 +496,30 @@ def analyze(root, output_dir, annotation_csv=None):
                   "The first source annotation represents each deduplicated group.",
                   "", "Visualize an image with `python visualize_image.py <image_id> --deduplicate`."])
     lines.extend(_inspection_sample_lines(cross_class_overlap_images))
-    lines.extend(["", "## Additional cross-class inspection: IoU >= 0.50, excluding previously inspected images", "",
-                  f"Select same-image, different-class pairs with IoU >= {CROSS_CLASS_INSPECTION_THRESHOLD:.2f} "
-                  f"after exact same-class deduplication. Exclude every image with any different-class pair "
-                  f"at IoU >= {CROSS_CLASS_OVERLAP_THRESHOLD:.2f}, treating the strong-overlap group above "
-                  "as already inspected per the requested review workflow. This exclusion applies to the whole image, "
-                  "including its lower-IoU pairs, not just to the pairs at or above 0.75.",
-                  "", f"Excluded previously inspected images: {len(inspected_image_ids)} "
-                  "(full list in `cross_class_overlap_images.csv`).",
-                  "", f"Before image exclusion, {len(cross_class_lower_pairs):,} different-class pairs have "
-                  f"{CROSS_CLASS_INSPECTION_THRESHOLD:.2f} <= IoU < {CROSS_CLASS_OVERLAP_THRESHOLD:.2f}; "
-                  f"{len(cross_class_lower_pairs) - len(cross_class_additional_pairs):,} of these pairs are excluded "
-                  "because their images belong to the previously inspected group.",
-                  "", f"Images with lower-IoU pairs excluded by this rule: {len(excluded_lower_image_ids)}.",
-                  "", f"Remaining for inspection: {len(cross_class_additional_pairs):,} pairs "
-                  f"across {len(cross_class_additional_images):,} images.",
+    lines.extend(["", "## Complete cross-class inspection: IoU >= 0.50", "",
+                  "Filter each box pair by its own IoU. No images are excluded because another pair in the same "
+                  "image has a higher IoU. An image in the strong group has at least one qualifying strong pair; "
+                  "its other pairs may have lower IoU.",
+                  "", f"Complete review: {len(cross_class_review_pairs):,} pairs across "
+                  f"{len(cross_class_review_images):,} images. Full list: `cross_class_overlap_ge_050_pairs.csv`.",
+                  "", "| Cross-class inspection group | Pairs | Images |", "|---|---:|---:|",
+                  f"| IoU >= {CROSS_CLASS_OVERLAP_THRESHOLD:.2f} | {len(cross_class_overlap_pairs):,} | {len(cross_class_overlap_images):,} |",
+                  f"| {CROSS_CLASS_INSPECTION_THRESHOLD:.2f} <= IoU < {CROSS_CLASS_OVERLAP_THRESHOLD:.2f} | {len(cross_class_lower_pairs):,} | {len(cross_class_lower_images):,} |",
+                  f"| All IoU >= {CROSS_CLASS_INSPECTION_THRESHOLD:.2f} | {len(cross_class_review_pairs):,} | {len(cross_class_review_images):,} |",
+                  "", "The two bands are disjoint by pair, not by image; do not add image counts to get the total. "
+                  f"Images appearing in both cross-class bands: {len(cross_class_shared_image_ids):,}.",
                   "", f"The lower bound is inclusive: IoU exactly {CROSS_CLASS_INSPECTION_THRESHOLD:.2f} is included "
-                  "unless the image belongs to the previously inspected group "
-                  f"({len(boundary_pairs):,} remaining different-class pairs).",
-                  "", "The additional CSV files use the same columns and source references as the strong-overlap files; "
-                  "they contain headers even when there are no remaining pairs or images."])
-    lines.extend(_inspection_sample_lines(cross_class_additional_images))
+                  f"({len(boundary_pairs):,} different-class pairs). IoU exactly 0.75 belongs only to the strong band.",
+                  "", "### Lower cross-class band: 0.50 <= IoU < 0.75", "",
+                  "Full pair and image lists are in `cross_class_overlap_050_to_075_pairs.csv` and "
+                  "`cross_class_overlap_050_to_075_images.csv`, including images also present in the strong band.",
+                  "", "Lower-band pairs (up to 20; the CSV contains every pair):", "",
+                  "| Image ID | First box ID | Second box ID | IoU | Image also in strong band |",
+                  "|---:|---:|---:|---:|---|"])
+    for pair in cross_class_lower_pairs[:20]:
+        shared = "yes" if pair["image_id"] in cross_class_shared_image_ids else "no"
+        lines.append(f"| {pair['image_id']} | {pair['first_box_id']} | {pair['second_box_id']} | {pair['iou']:.6f} | {shared} |")
+    lines.extend(_inspection_sample_lines(cross_class_lower_images))
     lines.extend(["", "## Same-class overlap inspection: different bbox coordinates", "",
                   "Compare boxes in the same image with the same category but different exact xywh coordinates. "
                   "Exact same-image, same-coordinate, same-class duplicates have already been collapsed, keeping "
@@ -530,7 +532,7 @@ def analyze(root, output_dir, annotation_csv=None):
                   "based on same-class or different-class overlap elsewhere in that image. IoU exactly 0.50 "
                   "is included in the lower group and exactly 0.75 belongs only to the high group.",
                   "", f"Images appearing in both same-class groups: {len(same_class_shared_image_ids):,}. "
-                  "This differs from the different-class inspection above, which excludes whole images from its lower group.",
+                  "Both same-class and cross-class inspection retain all qualifying pairs, even in shared images.",
                   "", "| Same-class inspection group | Pairs | Images |",
                   "|---|---:|---:|",
                   f"| IoU >= {SAME_CLASS_OVERLAP_THRESHOLD:.2f} | {len(same_class_overlap_pairs):,} | {len(same_class_overlap_images):,} |",
@@ -551,8 +553,10 @@ def analyze(root, output_dir, annotation_csv=None):
                   "- `overlap_pairs.csv`: every positive-IoU bbox pair after dedup, sorted by IoU descending.",
                   f"- `cross_class_overlap_pairs.csv`: different-class pairs with IoU >= {CROSS_CLASS_OVERLAP_THRESHOLD:.2f}, including coordinates and source references.",
                   "- `cross_class_overlap_images.csv`: affected image IDs, pair counts, and minimum/maximum IoU, sorted by numeric image ID.",
-                  "- `cross_class_overlap_ge_050_pairs.csv`: different-class pairs with IoU >= 0.50, excluding all images in the IoU >= 0.75 different-class group.",
-                  "- `cross_class_overlap_ge_050_images.csv`: additional image IDs and per-image pair/IoU statistics after the same exclusion.",
+                  "- `cross_class_overlap_ge_050_pairs.csv`: every different-class pair with IoU >= 0.50, with no image exclusion.",
+                  "- `cross_class_overlap_ge_050_images.csv`: all review image IDs and per-image pair/IoU statistics.",
+                  "- `cross_class_overlap_050_to_075_pairs.csv`: different-class pairs with 0.50 <= IoU < 0.75, including images in the strong band.",
+                  "- `cross_class_overlap_050_to_075_images.csv`: lower-band cross-class image IDs and per-image pair/IoU statistics.",
                   "- `same_class_overlap_pairs.csv`: same-class, different-coordinate pairs with IoU >= 0.75 after exact deduplication.",
                   "- `same_class_overlap_images.csv`: high-group same-class image IDs and per-image pair/IoU statistics.",
                   "- `same_class_overlap_050_to_075_pairs.csv`: same-class pairs with 0.50 <= IoU < 0.75; images may also appear in the high same-class group.",
@@ -564,8 +568,10 @@ def analyze(root, output_dir, annotation_csv=None):
             "boxes": total_boxes, "classes": len(classes), "cross_class_conflicts": len(cross_class_rows),
             "cross_class_overlap_pairs": len(cross_class_overlap_pairs),
             "cross_class_overlap_images": len(cross_class_overlap_images),
-            "cross_class_overlap_ge_050_pairs": len(cross_class_additional_pairs),
-            "cross_class_overlap_ge_050_images": len(cross_class_additional_images),
+            "cross_class_overlap_ge_050_pairs": len(cross_class_review_pairs),
+            "cross_class_overlap_ge_050_images": len(cross_class_review_images),
+            "cross_class_overlap_050_to_075_pairs": len(cross_class_lower_pairs),
+            "cross_class_overlap_050_to_075_images": len(cross_class_lower_images),
             "same_class_overlap_pairs": len(same_class_overlap_pairs),
             "same_class_overlap_images": len(same_class_overlap_images),
             "same_class_overlap_050_to_075_pairs": len(same_class_lower_pairs),
@@ -586,7 +592,7 @@ def main():
           f"{result['classes']} classes, {result['streets']} streets; "
           f"{result['cross_class_overlap_pairs']} cross-class pairs with IoU >= {CROSS_CLASS_OVERLAP_THRESHOLD:.2f} "
           f"in {result['cross_class_overlap_images']} images; "
-          f"additional IoU >= {CROSS_CLASS_INSPECTION_THRESHOLD:.2f} after excluding those images: "
+          f"all cross-class IoU >= {CROSS_CLASS_INSPECTION_THRESHOLD:.2f}: "
           f"{result['cross_class_overlap_ge_050_pairs']} pairs in "
           f"{result['cross_class_overlap_ge_050_images']} images; "
           f"same-class IoU >= {SAME_CLASS_OVERLAP_THRESHOLD:.2f}: "

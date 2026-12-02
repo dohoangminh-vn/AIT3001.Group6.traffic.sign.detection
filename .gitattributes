@@ -1,0 +1,3 @@
+# Keep portable human-decision packages byte-identical on Windows and Kaggle.
+annotation_patches/**/*.csv text eol=lf
+annotation_patches/**/*.json text eol=lf
