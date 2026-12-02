@@ -93,7 +93,7 @@ def _inspection_sample_lines(image_rows):
     return lines
 
 
-def analyze(root, output_dir, annotation_csv=None):
+def analyze(root, output_dir, annotation_csv=None, *, inspect_low_iou=False):
     """Read labeled training annotations and write CSV tables plus summary."""
     root = Path(root).expanduser().resolve()
     if root.name == "traffic_train":
@@ -102,6 +102,13 @@ def analyze(root, output_dir, annotation_csv=None):
     source = Path(annotation_csv).expanduser().resolve() if annotation_csv else root / "traffic_train" / "annotation.csv"
     if not source.is_file():
         raise FileNotFoundError(f"Annotation CSV not found: {source}")
+    if inspect_low_iou:
+        from src.annotation_inspection import candidate_detail_lines, candidate_metrics, export_inspection
+
+        if output_dir == root or root in output_dir.parents:
+            raise ValueError("Inspection outputs must be outside the source dataset")
+        if output_dir.exists() and any(output_dir.iterdir()):
+            raise ValueError("Inspection requires a new, empty output directory")
 
     raw_images = {}
     classes = {}
@@ -148,6 +155,7 @@ def analyze(root, output_dir, annotation_csv=None):
                 "box": (x, y, x + box_width, y + box_height),
                 "box_id": row.get("box_id", ""),
                 "source_row": line_number,
+                "file_name": row.get("file_name", ""),
             }
             raw_annotations.append(record)
             duplicate_key = (image_id, category_id, record["bbox"])
@@ -218,6 +226,7 @@ def analyze(root, output_dir, annotation_csv=None):
     overlap_pairs = []
     cross_class_overlap_pairs = []
     same_class_review_pairs = []
+    low_iou_pairs = []
     overlapping_images = {threshold: set() for threshold in OVERLAP_THRESHOLDS}
     overlapping_pair_counts = {threshold: 0 for threshold in OVERLAP_THRESHOLDS}
     total_image_pairs = 0
@@ -229,6 +238,13 @@ def analyze(root, output_dir, annotation_csv=None):
             for second_index in range(first_index + 1, len(annotations)):
                 second = annotations[second_index]
                 iou = _iou(first["box"], second["box"])
+                if inspect_low_iou:
+                    metrics = candidate_metrics(first["bbox"], second["bbox"], iou)
+                    if metrics is not None:
+                        low_iou_pairs.append({
+                            **_overlap_pair_row(first, second, iou), **metrics,
+                            "class_relation": "same" if first["category_id"] == second["category_id"] else "cross",
+                        })
                 for threshold in OVERLAP_THRESHOLDS:
                     if iou > threshold if threshold == 0 else iou >= threshold:
                         overlapping_pair_counts[threshold] += 1
@@ -563,6 +579,25 @@ def analyze(root, output_dir, annotation_csv=None):
                   "- `same_class_overlap_050_to_075_images.csv`: lower-group same-class image IDs and per-image pair/IoU statistics, with no image exclusion.",
                   "- `duplicate_annotations.csv`: exact same-image, same-class bbox duplicates and source rows.",
                   "- `cross_class_bbox_conflicts.csv`: identical bbox coordinates assigned different classes; retained in EDA and overlap pending review.", ""])
+    inspection_counts = {}
+    if inspect_low_iou:
+        inspection_counts = export_inspection(root, source, output_dir, images, low_iou_pairs)
+        lines.extend([
+            "## Low-IoU duplicate candidates", "",
+            f"{inspection_counts['low_iou_candidate_pairs']} pairs across "
+            f"{inspection_counts['low_iou_candidate_images']} images: "
+            f"{inspection_counts['low_iou_priority_pairs']} priority / "
+            f"{inspection_counts['low_iou_extended_pairs']} extended; "
+            f"{inspection_counts['low_iou_same_class_pairs']} same-class / "
+            f"{inspection_counts['low_iou_cross_class_pairs']} cross-class.", "",
+            "Only IoU < 0.5 is considered. Priority: IoS >= 0.8 OR normalized center distance <= 0.5 "
+            "with width and height ratios <= 2. Extended: remaining pairs with normalized center "
+            "distance <= 0.75 and both ratios <= 2. IoS has no size-ratio restriction.", "",
+            "Center distance = sqrt((dx/min(widths))^2 + (dy/min(heights))^2), using box centers. "
+            "Candidates are inspection heuristics, not confirmed duplicate objects. "
+            "Every qualifying pair is retained, including images with other high-IoU pairs.", "",
+        ])
+        lines.extend(candidate_detail_lines(low_iou_pairs))
     (output_dir / "summary.md").write_text("\n".join(lines), encoding="utf-8")
     return {"images": len(images), "raw_annotations": len(raw_annotations), "duplicates_removed": duplicate_annotations_removed,
             "boxes": total_boxes, "classes": len(classes), "cross_class_conflicts": len(cross_class_rows),
@@ -576,7 +611,7 @@ def analyze(root, output_dir, annotation_csv=None):
             "same_class_overlap_images": len(same_class_overlap_images),
             "same_class_overlap_050_to_075_pairs": len(same_class_lower_pairs),
             "same_class_overlap_050_to_075_images": len(same_class_lower_images),
-            "streets": len(street_images), "output_dir": output_dir}
+            "streets": len(street_images), "output_dir": output_dir, **inspection_counts}
 
 
 def main():
@@ -585,8 +620,11 @@ def main():
                         help="Dataset root containing traffic_train/annotation.csv")
     parser.add_argument("--output-dir", default="outputs/eda", help="Directory for EDA outputs")
     parser.add_argument("--annotation-csv", help="Optional effective_annotations.csv; images remain under --data-root")
+    parser.add_argument("--inspect-low-iou", action="store_true",
+                        help="Export low-IoU candidate tables and a visual gallery; requires a new output directory")
     args = parser.parse_args()
-    result = analyze(args.data_root, args.output_dir, annotation_csv=args.annotation_csv)
+    result = analyze(args.data_root, args.output_dir, annotation_csv=args.annotation_csv,
+                     inspect_low_iou=args.inspect_low_iou)
     print(f"EDA complete: {result['images']} images, {result['raw_annotations']} raw annotations, "
           f"removed {result['duplicates_removed']} duplicates; {result['boxes']} unique annotations, "
           f"{result['classes']} classes, {result['streets']} streets; "
@@ -600,6 +638,11 @@ def main():
           f"same-class {SAME_CLASS_INSPECTION_THRESHOLD:.2f} <= IoU < {SAME_CLASS_OVERLAP_THRESHOLD:.2f}: "
           f"{result['same_class_overlap_050_to_075_pairs']} pairs in "
           f"{result['same_class_overlap_050_to_075_images']} images -> {result['output_dir']}")
+    if args.inspect_low_iou:
+        print(f"Low-IoU inspection: {result['low_iou_candidate_pairs']} pairs / "
+              f"{result['low_iou_candidate_images']} images; "
+              f"{result['low_iou_priority_pairs']} priority / {result['low_iou_extended_pairs']} extended. "
+              f"Open {result['output_dir'] / 'inspection' / 'index.html'}")
 
 
 if __name__ == "__main__":

@@ -49,7 +49,23 @@ IoU-based grouping proposes removals; inspect random review samples before inter
 
 Cross-class EDA filters each pair by its own IoU, with no whole-image exclusion. `cross_class_overlap_pairs.csv` contains IoU >= 0.75; `cross_class_overlap_050_to_075_pairs.csv` contains 0.50 <= IoU < 0.75, including lower-IoU pairs in images that also have a strong pair. `cross_class_overlap_ge_050_pairs.csv` is the complete union at IoU >= 0.50. The corresponding image CSVs summarize each group; image counts can overlap between bands. Earlier versions of the `ge_050` files excluded entire images in the strong group; regenerate EDA to obtain the complete lists.
 
-### Manual cross-class annotation review (local to Kaggle)
+### Inspect low-IoU duplicate candidates
+
+Find additional candidates on the cleaned annotation snapshot, using the source images:
+
+```bash
+python eda.py --data-root archive/za_traffic_2020 \
+  --annotation-csv data/za_traffic_clean_iou050/effective_annotations.csv \
+  --output-dir outputs/eda_low_iou_v1 --inspect-low-iou
+```
+
+Choose a new, empty output directory outside the source dataset. Open `inspection/index.html` in that directory to filter by priority, same/cross class, or image ID. Each pair has equally scaled crops showing the original, box A alone (red) and box B alone (green), plus an expandable image overview. Candidate boxes in the overview are red; other annotations are gray. Box IDs, source category IDs, class names and input CSV rows identify every annotation.
+
+Only pairs with IoU < 0.5 are considered. Priority candidates have **IoS >= 0.8**, or normalized center distance <= 0.5 with width and height ratios <= 2. Extended candidates are the remaining pairs with center distance <= 0.75 and both dimension ratios <= 2. IoS is intersection divided by the smaller box area and has no dimension-ratio restriction. Center distance is `sqrt((dx/min(widths))^2 + (dy/min(heights))^2)` using box centers. Each dimension ratio is the larger dimension divided by the smaller one. Each pair appears once with all matching reasons; exact same-image, same-class, same-coordinate copies are collapsed first.
+
+`low_iou_candidate_pairs.csv` retains metrics, reasons and annotation identities; `low_iou_candidate_images.csv` summarizes counts and metric ranges. `inspection/metadata.json` records the input CSV path, SHA-256, policy and thresholds. CSV source rows refer to the selected input file, including its header. These heuristics propose candidates for visual inspection; they do not confirm duplicates or change annotations or manual decisions. Running EDA without the flag retains the existing outputs and behavior.
+
+### Manual annotation review (local to Kaggle)
 
 Export candidates from an existing prepared dataset **before** manual corrections. The source images and CSV remain read-only:
 
@@ -62,7 +78,19 @@ python review_annotations.py --data-root archive/za_traffic_2020 \
 
 Open `outputs/annotation_review/cross_class_v1/index.html`. Each image has an overview and each overlapping pair has three equally scaled crops: the original without boxes, the first box alone, and the second box alone. Headers identify the real `box_id`, source category ID and class name, including when boxes coincide exactly. One box can appear in several pair panels but has only one decision row.
 
-The report shows counts by pair-IoU band, lists lower-IoU pairs even in images with strong overlaps, and exports the complete `pairs.csv`. To refresh the report/images for the same review after a code update, rerun the export command with `--refresh-report`. It verifies the review manifest and preserves the decision CSV and manifest byte-for-byte, including decisions already entered. Changing the input snapshot, review threshold or candidate set requires a new review package.
+The report shows counts by pair-IoU band, lists lower-IoU pairs even in images with strong overlaps, and exports the complete `pairs.csv`, including IoS, normalized center distance and same/cross-class relation. To refresh the report/images for the same review after a code update, rerun the export command with `--refresh-report`. It verifies the review manifest and preserves the decision CSV and manifest byte-for-byte, including decisions already entered. Changing the input snapshot or automatic review threshold requires a new review package.
+
+Add explicitly selected pairs to the same review, including low-IoU or same-class annotations:
+
+```bash
+python review_annotations.py --data-root archive/za_traffic_2020 \
+  --prepared-dir data/za_traffic_clean_iou050 \
+  --patch-dir annotation_patches/cross_class_v1 \
+  --output-dir outputs/annotation_review/cross_class_v1 \
+  --add-pair 10342 7930 7929 --add-pair 10168 7748 9651
+```
+
+Each `--add-pair` selects exactly two base annotation IDs in one image; unrelated boxes in that image are not added. Existing decision rows remain unchanged, newly selected boxes are appended as `pending`, and the manifest records the explicit pair selections. The report adds overviews, separate crops, IoU, IoS and `center_distance` for these pairs. Subsequent refreshes include the saved selections automatically. Preparation validates the union of automatic candidates and explicit selections; every newly added box needs a decision before the package is usable. Old manifests without explicit selections keep their original behavior.
 
 Edit `annotation_patches/cross_class_v1/decisions.csv` in a UTF-8 CSV editor. Leave the identity/class columns intact and fill every `action`:
 

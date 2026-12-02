@@ -162,6 +162,88 @@ class AnnotationCorrectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing or altered"):
             self.corrected(target)
 
+    def extra_review_fixture(self):
+        with self.source.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            fields, rows = reader.fieldnames, list(reader)
+        for image_id, box_id, category, bbox in ((2, 201, 2, "[18, 10, 20, 20]"),
+                                                  (3, 310, 4, "[10, 10, 6, 6]")):
+            base = next(row for row in rows if int(row["image_id"]) == image_id)
+            rows.append({**base, "box_id": box_id, "category_id": category,
+                         "supercategory": f"class {category}", "bbox": bbox})
+        self.source.write_bytes(csv_text(fields, rows).encode("utf-8"))
+        self.base = self.folder / "extra_base"
+        prepare(self.root, self.base, same_class_merge_iou=0.5)
+        self.patch_dir, self.review_dir = self.folder / "extra_patch", self.folder / "extra_report"
+        self.review = export_review(self.root, self.base, self.patch_dir, self.review_dir)
+        self.decisions = self.patch_dir / "decisions.csv"
+        self.manifest_file = self.decisions.with_suffix(".manifest.json")
+
+    def test_extend_review_preserves_decisions_and_applies_selected_same_class_low_iou_pairs(self):
+        self.extra_review_fixture()
+        self.fill()
+        original = self.decisions.read_bytes()
+        old_rows = list(csv.DictReader(original.decode("utf-8-sig").splitlines()))
+        selected = [[2, 200, 201], [3, 300, 310]]
+        manifest = export_review(self.root, self.base, self.patch_dir, self.review_dir, add_pairs=selected)
+        self.assertEqual(manifest["additional_review_pairs"], selected)
+        self.assertEqual(len(manifest["review_box_keys"]), 7)
+        self.assertTrue(self.decisions.read_bytes().startswith(original))
+        with self.decisions.open(encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(rows[:3], old_rows)
+        self.assertEqual([row["action"] for row in rows[3:]], ["pending"] * 4)
+        with self.assertRaisesRegex(ValueError, "pending"):
+            self.corrected()
+        page = (self.review_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Additional selected pairs", page)
+        self.assertIn("center_distance=", page)
+        self.assertTrue((self.review_dir / "image_2_boxes_200_201.png").is_file())
+        self.assertTrue((self.review_dir / "image_3_boxes_300_310.png").is_file())
+        with (self.review_dir / "pairs.csv").open(encoding="utf-8-sig", newline="") as stream:
+            pairs = list(csv.DictReader(stream))
+        self.assertEqual(len(pairs), 5)
+        self.assertEqual(sum(p["iou_band"] == "additional" for p in pairs), 2)
+        self.assertEqual({p["class_relation"] for p in pairs if p["explicitly_selected"] == "True"}, {"same", "cross"})
+        preserved = self.decisions.read_bytes(), self.manifest_file.read_bytes()
+        export_review(self.root, self.base, self.patch_dir, self.review_dir, refresh_report=True)
+        self.assertEqual((self.decisions.read_bytes(), self.manifest_file.read_bytes()), preserved)
+        # Repeated/reversed selections are idempotent.
+        export_review(self.root, self.base, self.patch_dir, self.review_dir,
+                      add_pairs=[[2, 201, 200], [3, 300, 310], [2, 200, 201]])
+        self.assertEqual((self.decisions.read_bytes(), self.manifest_file.read_bytes()), preserved)
+        for row in rows[3:]:
+            row["action"] = "delete" if int(row["box_id"]) in (201, 310) else "keep"
+        self.write_decisions(rows)
+        target = self.corrected()
+        with (target / "effective_annotations.csv").open(encoding="utf-8-sig", newline="") as stream:
+            remaining = {int(row["box_id"]) for row in csv.DictReader(stream)}
+        self.assertTrue({200, 300}.issubset(remaining))
+        self.assertTrue({201, 310}.isdisjoint(remaining))
+        self.assertEqual(self.prepared_manifest(target)["annotation_stats"]["manual_reviewed_boxes"], 7)
+
+    def test_invalid_additional_pairs_and_stale_coverage_do_not_modify_decisions(self):
+        self.extra_review_fixture()
+        original = self.decisions.read_bytes(), self.manifest_file.read_bytes()
+        for selected in ([[2, 200, 999]], [[2, 200, 200]], [[2, 200, 300]], [[1, True, 110]]):
+            with self.subTest(selected=selected), self.assertRaises(ValueError):
+                export_review(self.root, self.base, self.patch_dir, self.review_dir, add_pairs=selected)
+            self.assertEqual((self.decisions.read_bytes(), self.manifest_file.read_bytes()), original)
+        self.fill()
+        tampered = {**self.review, "additional_review_pairs": [[2, 200, 201]]}
+        self.manifest_file.write_text(json.dumps(tampered), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "review coverage"):
+            self.corrected()
+
+    def test_new_review_can_start_with_explicit_pairs_without_duplicate_decisions(self):
+        self.extra_review_fixture()
+        selected = [[2, 200, 201], [1, 100, 110]]  # Second pair is already automatic.
+        patch, report = self.folder / "new_selected_patch", self.folder / "new_selected_report"
+        manifest = export_review(self.root, self.base, patch, report, add_pairs=selected)
+        self.assertEqual(len(manifest["review_box_keys"]), 5)
+        with (report / "pairs.csv").open(encoding="utf-8-sig", newline="") as stream:
+            self.assertEqual(len(list(csv.DictReader(stream))), 4)
+
     def test_pending_missing_and_duplicate_decisions_fail_before_writing(self):
         with self.assertRaisesRegex(ValueError, "pending"):
             self.corrected()

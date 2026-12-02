@@ -58,6 +58,38 @@ def record_key(record):
     return record["image_id"], int(record["row"]["box_id"])
 
 
+def normalize_additional_pairs(pairs):
+    """Canonical explicit (image ID, box A, box B) selections, independent of class/IoU."""
+    normalized = []
+    if not isinstance(pairs, (list, tuple)):
+        raise ValueError("Additional review pairs must be a list of image/box/box integer triples")
+    for pair in pairs:
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 3
+                or any(isinstance(value, bool) or not isinstance(value, int) for value in pair)):
+            raise ValueError("Additional review pairs must be image/box/box integer triples")
+        image_id, first, second = pair
+        if first == second:
+            raise ValueError("An additional review pair must select two distinct boxes")
+        normalized.append((image_id, min(first, second), max(first, second)))
+    return [list(pair) for pair in sorted(set(normalized))]
+
+
+def review_pairs(records, threshold, additional_pairs=()):
+    """Union automatic cross-class candidates with explicitly selected source box pairs."""
+    pairs = cross_class_pairs(records, threshold)
+    by_key = {record_key(record): record for record in records}
+    seen = {(image_id, *sorted((record_key(first)[1], record_key(second)[1])))
+            for image_id, first, second, _ in pairs}
+    for image_id, first_id, second_id in normalize_additional_pairs(additional_pairs):
+        try:
+            first, second = by_key[(image_id, first_id)], by_key[(image_id, second_id)]
+        except KeyError as error:
+            raise ValueError(f"Additional review pair selects an unknown base box: {error.args[0]}") from error
+        if (image_id, first_id, second_id) not in seen:
+            pairs.append((image_id, first, second, bbox_iou(first["bbox"], second["bbox"])))
+    return sorted(pairs, key=lambda p: (-p[3], p[0], record_key(p[1])[1], record_key(p[2])[1]))
+
+
 def load_corrections(path):
     path = Path(path).expanduser().resolve()
     manifest_path = path.with_suffix(".manifest.json")
@@ -88,7 +120,8 @@ def apply_corrections(records, fields, names, patch, source_hash, same_class_mer
         raise ValueError("Annotation corrections base snapshot or cleaning policy differs from the review")
     if manifest.get("split_manifest", {}).get("splits") != split:
         raise ValueError("Annotation corrections split differs from the reviewed split")
-    pairs = cross_class_pairs(records, manifest.get("review_iou", 0.5))
+    pairs = review_pairs(records, manifest.get("review_iou", 0.5),
+                         manifest.get("additional_review_pairs", []))
     candidates = {record_key(record) for _, first, second, _ in pairs for record in (first, second)}
     expected = manifest.get("review_box_keys")
     if expected != [list(key) for key in sorted(candidates)]:
