@@ -161,7 +161,7 @@ python train.py \
   tracking.mode=online
 ```
 
-The run logs validation AP50 and AP50:95, saves the best checkpoint and small-object metrics, and publishes a version-pinned model artifact with its resolved config and split provenance. Use the artifact URI printed at the end of training:
+The run logs validation AP50 and AP50:95, saves the best checkpoint and small-object metrics, and publishes a version-pinned model artifact with its resolved config and split provenance. By default, `configs/model/fasterrcnn.yaml` uses `anchor_sizes=[16,32,64,128,256]` (set `model.anchor_sizes=null` for Torchvision's default `[32,64,128,256,512]`), HSV-only augmentation (`model.augmentation.mode=hsv` with `hsv_h=0.015`, `hsv_s=0.2`, `hsv_v=0.4` when `augmentation.enabled=true`), and optional overlapping tiling (`model.tiling.enabled=true`, `tile_size=640`, `overlap=0.2` for both training and post-training evaluation/tuning). Use the artifact URI printed at the end of training:
 
 ```bash
 python evaluate.py \
@@ -177,6 +177,9 @@ python tune.py \
   analysis.run_dir=/kaggle/working/traffic_sign_runs/<run-name> \
   data.root=/kaggle/input/<dataset>/za_traffic_2020 \
   data.prepared_dir=/kaggle/working/prepared_traffic_signs
+```
+
+For older Faster R-CNN artifacts trained before `anchor_sizes` was saved in `best.pt`, pass `model.anchor_sizes=null` for the `[32..512]` baseline or `model.anchor_sizes=[16,32,64,128,256]` for the small-anchor run.
 
 python diagnose.py \
   analysis.checkpoint=wandb://<entity>/<project>/run_<id>_model:vN \
