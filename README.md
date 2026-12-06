@@ -169,6 +169,80 @@ Small-object AP uses cumulative overlapping ranges <128, <256, <512 and <1024 px
 
 Each attempt has a unique directory; the manifest records its status and exact path. Failures raise errors and are not reported as success.
 
+## Local video demo (Streamlit)
+
+The demo displays annotated frames while inference runs in a background worker.
+It does not need the training dataset. Download the model before presenting; after
+that, inference works offline. Preview speed depends on hardware and is not a
+promise of real-time playback at the source video's FPS.
+
+Install in an environment compatible with the pinned training dependencies
+(Python 3.11 or 3.12 is recommended). Install a CUDA-enabled PyTorch build appropriate
+for your machine if using an NVIDIA GPU; the app also supports CPU inference.
+
+```powershell
+python -m pip install -r requirements-demo.txt
+```
+
+Install FFmpeg with the `libx264` encoder and put its `bin` directory on PATH, then
+restart the terminal. On Windows, one installation option is
+`winget install --id Gyan.FFmpeg -e`. Verify it with `ffmpeg -version`.
+
+Log into W&B using `wandb login` (or provide `WANDB_API_KEY` through your environment).
+Copy the artifact reference from your completed training run and replace `<run_id>`:
+
+```powershell
+python download_demo_model.py "ducholmes-vietnam-national-university-hanoi/Traffic Sign/run_<run_id>_model:best"
+python -m streamlit run demo.py --server.address 127.0.0.1 -- --checkpoint outputs/demo/model/best.pt
+```
+
+Use the **model** artifact (`run_<run_id>_model:best`), rather than the periodic
+recovery checkpoint. You can replace `:best` with an immutable version such as
+`:v0`. The downloader records the resolved artifact version and digest beside
+`best.pt`. Pass `--output` to the downloader for a different destination, and pass
+that checkpoint path when starting Streamlit. Model files and outputs are ignored
+by Git. See the official [W&B artifact download documentation](https://docs.wandb.ai/models/artifacts/download-and-use-an-artifact).
+
+Upload an MP4 up to 200 MB, set confidence, and click **Chạy**. Advanced controls
+include inference size, Auto/CPU/CUDA, frame stride, labels/confidence, box width
+and class filtering. Auto chooses CUDA when available, otherwise CPU. CUDA is
+hidden when unavailable. Selecting no classes produces the original frames without
+running detection. Confidence text is shown alongside labels when labels are enabled.
+
+The app locks settings during processing. **Dừng** requests cancellation; it takes
+effect after the current frame's inference finishes or during encoding. After
+completion or cancellation, change settings and start a new run from the beginning.
+Closing the browser is not a cancellation request: use **Dừng** first and wait for
+confirmation before closing it.
+
+Preview refreshes at most 10 times per second. Source-video playback and prediction
+preview are independent, not synchronized. FPS reports processed frames per second,
+including inference/render/write work; final elapsed time also includes encoding.
+Stride N processes frames 0, N, 2N, ... and exports at source FPS / N, keeping the
+approximate original playback duration. Larger inference sizes may help small signs
+but cost more time and memory. NMS IoU is fixed at 0.75 and max detections at 300.
+
+Completed results are silent H.264 MP4s that autoplay directly in the prediction
+panel, with browser playback controls; no download is required. Jobs live under
+`outputs/demo/jobs/<unique-id>/`, with their input, result
+and settings. Intermediate AVI/partial MP4 files are removed on completion, errors
+or cancellation. Completed jobs are retained; remove old job directories manually
+when the app is stopped to reclaim disk space. Long videos need extra disk space
+for the intermediate AVI and memory for Streamlit's video serving.
+
+Before presenting, run a short representative video, check labels and inline
+playback, try stopping a job, then disconnect the network and repeat. Keep a
+previously exported result as a presentation backup. A corrupt video, invalid FPS,
+missing FFmpeg, or encoder failure is reported in the UI; FFmpeg failures also
+leave `ffmpeg.log` in that job's directory. Uploading `.mp4` alone does not guarantee
+the original video's codec will play in your browser; use H.264 source video too.
+
+The demo requirements pin Starlette alongside Streamlit. With Streamlit 1.58.0,
+newer Starlette media middleware can cause `Expected ASGI message
+'http.response.start', but got 'http.response.body'`, breaking images and video
+playback. Stop Streamlit, reinstall `requirements-demo.txt`, then restart the
+server if this error appears. Reload the browser after restarting.
+
 ## Optional tuning, diagnostics and prediction
 
 ```bash
