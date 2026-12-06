@@ -159,13 +159,18 @@ def _merge_source_config(cfg, saved):
     if "seed" in saved:
         result.seed = saved.seed
     if "model" in saved:
+        pre_merge_model = OmegaConf.create(OmegaConf.to_container(result.model, resolve=True)) if "model" in result else None
         result.model = OmegaConf.create(OmegaConf.to_container(saved.model, resolve=True))
+        overrides = {
+            item.split("=", 1)[0].lstrip("+").split("@", 1)[0]
+            for item in task_overrides()
+        }
+        if pre_merge_model is not None:
+            for key in overrides:
+                if key == "model.anchor_sizes" or key.startswith("model.tiling"):
+                    OmegaConf.update(result, key, OmegaConf.select(pre_merge_model, key.removeprefix("model.")), force_add=True)
         saved_size = OmegaConf.select(saved, "model.imgsz")
         if saved_size is not None:
-            overrides = {
-                item.split("=", 1)[0].lstrip("+").split("@", 1)[0]
-                for item in task_overrides()
-            }
             for section in ("evaluation", "diagnostic", "tuning"):
                 if section in result and f"{section}.imgsz" not in overrides:
                     result[section].imgsz = saved_size

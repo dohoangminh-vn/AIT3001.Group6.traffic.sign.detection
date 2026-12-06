@@ -48,15 +48,26 @@ def _resolve_device(value):
     return torch.device(f"cuda:{selected}")
 
 
-def _load_validation_data(cfg, size):
-    from torch.utils.data import DataLoader
+def _is_tiling_enabled(cfg, section):
+    return bool(_value(section, "tile", False)) or bool(_value(cfg, "model.tiling.enabled", False))
 
-    from src.data import read_annotations
-    from src.fasterrcnn import TrafficSignDataset, _make_train_transforms, _collate
+
+def _tiling_params(cfg):
+    tile_size = int(_value(cfg, "model.tiling.tile_size", 640))
+    overlap = float(_value(cfg, "model.tiling.overlap", 0.2))
+    return tile_size, overlap
+
+
+def _load_validation_data(cfg, size):
+    from src.data import prepared_annotation_csv, read_annotations
+    from src.fasterrcnn import TrafficSignDataset, _make_train_transforms
     from src.preprocess import letterbox_geometry
     from src.small_object_metrics import _load_validation_ground_truth
 
-    image_records, class_names = read_annotations(cfg.data.root)
+    image_records, class_names = read_annotations(
+        cfg.data.root,
+        annotation_csv=prepared_annotation_csv(cfg.data.root, cfg.data.prepared_dir),
+    )
     split_path = Path(cfg.data.prepared_dir).expanduser().resolve() / "split.json"
     split = read_json(split_path)
     validation_ids = {int(value) for value in split["splits"]["val"]}
@@ -80,20 +91,27 @@ def _load_validation_data(cfg, size):
     return dataset, dataset_gt, image_map, class_names
 
 
-def _load_model(checkpoint, cfg, section, score_threshold, nms_iou, max_detections, device):
+def _load_model(checkpoint, cfg, section, score_threshold, nms_iou, max_detections, device, *, size_override=None):
     import torch
     from src.fasterrcnn import _build_model
 
-    size = int(_value(section, "imgsz", cfg.model.imgsz))
+    payload = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
+    anchor_sizes = payload.get("anchor_sizes") if isinstance(payload, dict) else None
+    if anchor_sizes is None:
+        anchor_sizes = _value(cfg, "model.anchor_sizes", None)
+    size = int(size_override if size_override is not None else _value(section, "imgsz", cfg.model.imgsz))
     inference = {
         "score_threshold": float(score_threshold),
         "nms_iou": float(nms_iou),
         "max_detections": int(max_detections),
     }
     model = _build_model(
-        size, str(cfg.model.weights), inference, use_pretrained=False
+        size,
+        str(cfg.model.weights),
+        inference,
+        use_pretrained=False,
+        anchor_sizes=anchor_sizes,
     )
-    payload = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
     state = payload.get("model") if isinstance(payload, dict) else None
     if state is None and isinstance(payload, dict) and payload and all(
         isinstance(key, str) for key in payload
@@ -138,22 +156,17 @@ def collect_validation_predictions(
         raise ValueError("Invalid Faster R-CNN confidence, NMS IoU, or max detections")
 
     device = _resolve_device(_value(section, "device", cfg.model.device))
-    size = int(_value(section, "imgsz", cfg.model.imgsz))
+    tile_enabled = _is_tiling_enabled(cfg, section)
+    tile_size, tile_overlap = _tiling_params(cfg)
+    size = tile_size if tile_enabled else int(_value(section, "imgsz", cfg.model.imgsz))
     dataset, coco_gt, image_map, class_names = _load_validation_data(cfg, size)
     batch_size = int(_value(section, "batch_size", 1))
     workers = int(_value(section, "workers", 0))
     if batch_size < 1 or workers < 0:
         raise ValueError("batch_size must be positive and workers cannot be negative")
-    loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=workers,
-        collate_fn=_collate,
-        pin_memory=device.type == "cuda",
-    )
     model, _ = _load_model(
-        checkpoint, cfg, section, score_threshold, nms_iou, max_detections, device
+        checkpoint, cfg, section, score_threshold, nms_iou, max_detections, device,
+        size_override=size,
     )
     amp = bool(_value(section, "amp", False)) and device.type == "cuda"
     names = {index: name for index, name in enumerate(class_names)}
@@ -167,47 +180,94 @@ def collect_validation_predictions(
 
     records_by_id = {}
     coco_predictions = []
-    with torch.inference_mode():
-        for images, targets in loader:
-            images = [image.to(device) for image in images]
-            autocast = torch.autocast(device_type=device.type) if amp else nullcontext()
-            with autocast:
-                outputs = model(images)
-            for target, output in zip(targets, outputs):
-                image_id = int(target["image_id"])
-                record = dataset.record_by_id[image_id]
-                original = image_map[image_id]
-                predictions = []
-                for box, score, label in zip(
-                    output["boxes"].detach().cpu().tolist(),
-                    output["scores"].detach().cpu().tolist(),
-                    output["labels"].detach().cpu().tolist(),
-                ):
-                    class_id = int(label) - 1
-                    if class_id not in names or float(score) < score_threshold:
-                        continue
-                    x1, y1, x2, y2 = inverse_bbox_xyxy(
-                        box, record["geometry"], original["width"], original["height"]
-                    )
-                    if x2 <= x1 or y2 <= y1:
-                        continue
-                    prediction = {
-                        "class_id": class_id,
-                        "box": (x1, y1, x2, y2),
-                        "confidence": float(score),
+    if tile_enabled:
+        from src.fasterrcnn import _predict_tiled
+
+        raw_predictions = _predict_tiled(
+            model,
+            dataset.records,
+            cfg.data.root,
+            image_map,
+            device,
+            tile_size=tile_size,
+            overlap=tile_overlap,
+            nms_iou=nms_iou,
+            score_threshold=score_threshold,
+            max_detections=max_detections,
+            batch_size=batch_size,
+            amp=amp,
+        )
+        preds_by_image = defaultdict(list)
+        for item in raw_predictions:
+            class_id = int(item["category_id"])
+            if class_id not in names or float(item["score"]) < score_threshold:
+                continue
+            x, y, w, h = item["bbox"]
+            x1, y1, x2, y2 = float(x), float(y), float(x + w), float(y + h)
+            preds_by_image[int(item["image_id"])].append({
+                "class_id": class_id,
+                "box": (x1, y1, x2, y2),
+                "confidence": float(item["score"]),
+            })
+            coco_predictions.append(item)
+        for record in dataset.records:
+            image_id = int(record["image_id"])
+            original = image_map[image_id]
+            records_by_id[image_id] = {
+                "image": original["file_name"],
+                "ground_truths": ground_truth_by_id[image_id],
+                "predictions": preds_by_image[image_id],
+            }
+    else:
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=workers,
+            collate_fn=_collate,
+            pin_memory=device.type == "cuda",
+        )
+        with torch.inference_mode():
+            for images, targets in loader:
+                images = [image.to(device) for image in images]
+                autocast = torch.autocast(device_type=device.type) if amp else nullcontext()
+                with autocast:
+                    outputs = model(images)
+                for target, output in zip(targets, outputs):
+                    image_id = int(target["image_id"])
+                    record = dataset.record_by_id[image_id]
+                    original = image_map[image_id]
+                    predictions = []
+                    for box, score, label in zip(
+                        output["boxes"].detach().cpu().tolist(),
+                        output["scores"].detach().cpu().tolist(),
+                        output["labels"].detach().cpu().tolist(),
+                    ):
+                        class_id = int(label) - 1
+                        if class_id not in names or float(score) < score_threshold:
+                            continue
+                        x1, y1, x2, y2 = inverse_bbox_xyxy(
+                            box, record["geometry"], original["width"], original["height"]
+                        )
+                        if x2 <= x1 or y2 <= y1:
+                            continue
+                        prediction = {
+                            "class_id": class_id,
+                            "box": (x1, y1, x2, y2),
+                            "confidence": float(score),
+                        }
+                        predictions.append(prediction)
+                        coco_predictions.append({
+                            "image_id": image_id,
+                            "category_id": class_id,
+                            "bbox": [x1, y1, x2 - x1, y2 - y1],
+                            "score": float(score),
+                        })
+                    records_by_id[image_id] = {
+                        "image": original["file_name"],
+                        "ground_truths": ground_truth_by_id[image_id],
+                        "predictions": predictions,
                     }
-                    predictions.append(prediction)
-                    coco_predictions.append({
-                        "image_id": image_id,
-                        "category_id": class_id,
-                        "bbox": [x1, y1, x2 - x1, y2 - y1],
-                        "score": float(score),
-                    })
-                records_by_id[image_id] = {
-                    "image": original["file_name"],
-                    "ground_truths": ground_truth_by_id[image_id],
-                    "predictions": predictions,
-                }
 
     records = [records_by_id[image["id"]] for image in coco_gt["images"]]
     del model
@@ -354,6 +414,8 @@ def evaluate(cfg, root, checkpoint, expected):
             recall_small=cumulative_small_recall(gt_matches, cutoffs),
         )
         source = read_json(analysis_manifest_path(root, cfg))
+        tile_enabled = _is_tiling_enabled(cfg, cfg.evaluation)
+        tile_size, _ = _tiling_params(cfg)
         summary = {
             "backend": "fasterrcnn",
             "run_name": source["run_name"],
@@ -369,7 +431,8 @@ def evaluate(cfg, root, checkpoint, expected):
             "ap_confidence": ap_confidence,
             "match_iou": float(cfg.evaluation.match_iou),
             "nms_iou": float(cfg.evaluation.inference.nms_iou),
-            "imgsz": int(cfg.evaluation.imgsz),
+            "imgsz": tile_size if tile_enabled else int(cfg.evaluation.imgsz),
+            "tile": tile_enabled,
             "max_detections": int(cfg.evaluation.inference.max_detections),
             "matching": "Same-class IoU matching first; class mistakes count as FP plus FN; operating scores are micro averages.",
         }
@@ -467,6 +530,8 @@ def tune(cfg, root, checkpoint, expected):
             write_csv(output / f"{key}_results.csv", rows)
 
         source = read_json(analysis_manifest_path(root, cfg))
+        tile_enabled = _is_tiling_enabled(cfg, cfg.tuning)
+        tile_size, _ = _tiling_params(cfg)
         result = {
             key: source[key]
             for key in ("run_name", "run_id", "artifact_uri", "checkpoint_sha256", "validation_split_sha256")
@@ -476,8 +541,8 @@ def tune(cfg, root, checkpoint, expected):
             "selected_thresholds": best,
             "selection": reports,
             "metric_matching_iou": float(cfg.tuning.match_iou),
-            "imgsz": int(cfg.tuning.imgsz),
-            "tile": False,
+            "imgsz": tile_size if tile_enabled else int(cfg.tuning.imgsz),
+            "tile": tile_enabled,
             "max_detections": int(cfg.tuning.max_detections),
         })
         write_json(output / "best_thresholds.json", result)
@@ -507,7 +572,9 @@ def predict_public_images(cfg, checkpoint, output):
     _, class_names = read_annotations(cfg.data.root)
     names = {index: name for index, name in enumerate(class_names)}
     section = cfg.diagnostic
-    size = int(_value(section, "imgsz", cfg.model.imgsz))
+    tile_enabled = _is_tiling_enabled(cfg, section)
+    tile_size, tile_overlap = _tiling_params(cfg)
+    size = tile_size if tile_enabled else int(_value(section, "imgsz", cfg.model.imgsz))
     confidence = float(section.conf)
     nms_iou = float(section.nms_iou)
     max_detections = int(section.max_detections)
@@ -515,7 +582,8 @@ def predict_public_images(cfg, checkpoint, output):
         raise ValueError("Invalid diagnostic confidence, NMS IoU, or max detections")
     device = _resolve_device(section.device)
     model, _ = _load_model(
-        checkpoint, cfg, section, confidence, nms_iou, max_detections, device
+        checkpoint, cfg, section, confidence, nms_iou, max_detections, device,
+        size_override=size,
     )
     transform = A.Compose(online_geometry_transforms(size))
     batch_size = int(section.batch_size)
@@ -526,36 +594,34 @@ def predict_public_images(cfg, checkpoint, output):
     image_dir.mkdir(parents=True, exist_ok=True)
     csv_rows = []
 
-    for start in range(0, len(image_paths), batch_size):
-        batch_paths = image_paths[start:start + batch_size]
-        originals, tensors, geometries = [], [], []
-        for path in batch_paths:
+    if tile_enabled:
+        from torchvision.transforms.functional import to_tensor
+        from src.tiling import compute_tile_windows, crop_tile_image, merge_tile_predictions
+
+        for path in image_paths:
             with Image.open(path) as opened:
                 original = opened.convert("RGB")
                 array = np.asarray(original)
             height, width = array.shape[:2]
-            geometry = letterbox_geometry(width, height, size)
-            transformed = transform(image=array)["image"]
-            tensor = torch.from_numpy(np.ascontiguousarray(transformed)).permute(2, 0, 1).float() / 255.0
-            originals.append(original.copy())
-            tensors.append(tensor.to(device))
-            geometries.append((geometry, width, height))
-        autocast = torch.autocast(device_type=device.type) if use_amp else nullcontext()
-        with torch.inference_mode(), autocast:
-            outputs = model(tensors)
-        for path, original, geometry_data, result in zip(batch_paths, originals, geometries, outputs):
-            geometry, width, height = geometry_data
+            windows = compute_tile_windows(width, height, tile_size, tile_overlap)
+            tile_tensors = [to_tensor(crop_tile_image(array, window, tile_size)) for window in windows]
+            tile_outputs = []
+            for start in range(0, len(tile_tensors), batch_size):
+                batch = [tensor.to(device) for tensor in tile_tensors[start:start + batch_size]]
+                autocast = torch.autocast(device_type=device.type) if use_amp else nullcontext()
+                with torch.inference_mode(), autocast:
+                    tile_outputs.extend(model(batch))
+            boxes, scores, labels = merge_tile_predictions(
+                tile_outputs, windows, width, height,
+                nms_iou=nms_iou, score_threshold=confidence, max_detections=max_detections,
+            )
             draw = ImageDraw.Draw(original)
             font = _load_font(original.size)
-            for box, score, label in zip(
-                result["boxes"].detach().cpu().tolist(),
-                result["scores"].detach().cpu().tolist(),
-                result["labels"].detach().cpu().tolist(),
-            ):
+            for box, score, label in zip(boxes.tolist(), scores.tolist(), labels.tolist()):
                 class_id = int(label) - 1
                 if class_id not in names:
                     continue
-                x1, y1, x2, y2 = inverse_bbox_xyxy(box, geometry, width, height)
+                x1, y1, x2, y2 = box
                 if x2 <= x1 or y2 <= y1:
                     continue
                 _draw_box(
@@ -563,16 +629,58 @@ def predict_public_images(cfg, checkpoint, output):
                     (26, 160, 84), max(2, min(original.size) // 300), font, original.size,
                 )
                 csv_rows.append({
-                    "image": path.name,
-                    "class_id": class_id,
-                    "class_name": names[class_id],
-                    "confidence": float(score),
-                    "x1": x1,
-                    "y1": y1,
-                    "x2": x2,
-                    "y2": y2,
+                    "image": path.name, "class_id": class_id, "class_name": names[class_id],
+                    "confidence": float(score), "x1": x1, "y1": y1, "x2": x2, "y2": y2,
                 })
             original.save(image_dir / f"{path.stem}.jpg", quality=92)
+    else:
+        for start in range(0, len(image_paths), batch_size):
+            batch_paths = image_paths[start:start + batch_size]
+            originals, tensors, geometries = [], [], []
+            for path in batch_paths:
+                with Image.open(path) as opened:
+                    original = opened.convert("RGB")
+                    array = np.asarray(original)
+                height, width = array.shape[:2]
+                geometry = letterbox_geometry(width, height, size)
+                transformed = transform(image=array)["image"]
+                tensor = torch.from_numpy(np.ascontiguousarray(transformed)).permute(2, 0, 1).float() / 255.0
+                originals.append(original.copy())
+                tensors.append(tensor.to(device))
+                geometries.append((geometry, width, height))
+            autocast = torch.autocast(device_type=device.type) if use_amp else nullcontext()
+            with torch.inference_mode(), autocast:
+                outputs = model(tensors)
+            for path, original, geometry_data, result in zip(batch_paths, originals, geometries, outputs):
+                geometry, width, height = geometry_data
+                draw = ImageDraw.Draw(original)
+                font = _load_font(original.size)
+                for box, score, label in zip(
+                    result["boxes"].detach().cpu().tolist(),
+                    result["scores"].detach().cpu().tolist(),
+                    result["labels"].detach().cpu().tolist(),
+                ):
+                    class_id = int(label) - 1
+                    if class_id not in names:
+                        continue
+                    x1, y1, x2, y2 = inverse_bbox_xyxy(box, geometry, width, height)
+                    if x2 <= x1 or y2 <= y1:
+                        continue
+                    _draw_box(
+                        draw, (x1, y1, x2, y2), f"{names[class_id]} {float(score):.2f}",
+                        (26, 160, 84), max(2, min(original.size) // 300), font, original.size,
+                    )
+                    csv_rows.append({
+                        "image": path.name,
+                        "class_id": class_id,
+                        "class_name": names[class_id],
+                        "confidence": float(score),
+                        "x1": x1,
+                        "y1": y1,
+                        "x2": x2,
+                        "y2": y2,
+                    })
+                original.save(image_dir / f"{path.stem}.jpg", quality=92)
 
     del model
     if device.type == "cuda":
@@ -591,5 +699,6 @@ def predict_public_images(cfg, checkpoint, output):
         "nms_iou_threshold": nms_iou,
         "max_detections": max_detections,
         "imgsz": size,
+        "tile": tile_enabled,
         "note": "Unlabeled public-test predictions only; no AP metrics are available.",
     })

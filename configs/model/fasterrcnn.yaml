@@ -1,6 +1,12 @@
 backend: fasterrcnn
 weights: COCO_V1
 imgsz: ${data.image_size}
+anchor_sizes: [16, 32, 64, 128, 256]
+tiling:
+  enabled: false
+  tile_size: 640
+  overlap: 0.2
+  min_box_visibility: 0.2
 batch_size: 4
 epochs: 75
 patience: 10
@@ -17,12 +23,17 @@ scheduler:
   cosine_epochs: 72
   eta_min: 0.000001
 augmentation:
+  mode: hsv  # "hsv" matches YOLO HSV-only augmentation; "legacy" applies ColorJitter + Affine.
+  hsv_h: 0.015
+  hsv_s: 0.2
+  hsv_v: 0.4
   color_jitter:
     brightness: 0.1
     contrast: 0.1
     saturation: 0.1
     hue: 0.02
   affine:
+    enabled: false
     degrees: 5.0
     translate: [0.02, 0.02]
     scale: [0.9, 1.1]

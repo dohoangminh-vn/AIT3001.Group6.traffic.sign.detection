@@ -935,8 +935,17 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             "device": ",".join(devices),
             "half_precision": use_half if cfg.model.backend == "yolo" else False,
             "amp_autocast": use_half if cfg.model.backend == "fasterrcnn" else False,
-            "imgsz": int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
-            "tile": cfg.diagnostic.tile if cfg.model.backend == "yolo" else False,
+            "imgsz": (
+                int(getattr(getattr(cfg.model, "tiling", None), "tile_size", 640))
+                if cfg.model.backend == "fasterrcnn"
+                and (bool(cfg.diagnostic.tile) or bool(getattr(getattr(cfg.model, "tiling", None), "enabled", False)))
+                else int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz))
+            ),
+            "tile": (
+                cfg.diagnostic.tile
+                if cfg.model.backend == "yolo"
+                else bool(cfg.diagnostic.tile) or bool(getattr(getattr(cfg.model, "tiling", None), "enabled", False))
+            ),
             "class_names": {str(key): value for key, value in names.items()},
             "data_csv_sha256": preparation.get("csv_sha256"),
             "effective_csv_sha256": preparation.get("effective_csv_sha256"),
