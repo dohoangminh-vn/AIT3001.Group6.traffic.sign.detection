@@ -13,6 +13,8 @@ from PIL import Image
 
 from src.analysis import read_json, write_csv, write_json
 from src.reporting import export_reports
+from src.diagnostics import _write_diagnostic_tables, _error_record
+from collections import Counter, defaultdict
 from test_analysis import source_fixture
 
 
@@ -45,6 +47,52 @@ def report_fixture(root):
 
 
 class ReportTests(unittest.TestCase):
+    def test_legacy_diagnostic_summary_still_exports(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "source-run"
+            report_fixture(root)
+            kinds = ("true_positive", "false_negative", "localization", "misclassification",
+                     "localization_and_classification")
+            summary = {"class_id": 0, "class_name": "sign", "gt_count": 1,
+                       "extra_predictions": 0, "duplicate_predictions": 0, "tp": 0, "fp": 0, "fn": 1}
+            summary.update({kind: int(kind == "false_negative") for kind in kinds})
+            summary.update({kind + "_rate": int(kind == "false_negative") for kind in kinds})
+            write_csv(root / "diagnostics" / "baseline" / "attempt" / "class_error_summary.csv", [summary])
+            archive = export_reports(root, Path(temporary) / "exports")
+            with zipfile.ZipFile(archive) as bundle:
+                document = bundle.read("source-run/index.html").decode()
+                self.assertIn("100.0%", document)
+                self.assertIn("Extra/duplicate predictions", document)
+
+    def test_new_diagnostic_export_links_tables_and_examples(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "source-run"
+            report_fixture(root)
+            diag = root / "diagnostics" / "baseline" / "attempt"
+            counts = defaultdict(Counter, {0: Counter(gt_count=1, localization_and_classification=1, fn=1),
+                                           1: Counter(fp=1)})
+            error = _error_record("1.png", "localization_and_classification",
+                                  {"class_id": 0, "box": (0, 0, 10, 10)},
+                                  {"class_id": 1, "box": (4, 0, 14, 10), "confidence": 0.8},
+                                  0.43, {0: "sign", 1: "other"})
+            _write_diagnostic_tables(diag, {0: "sign", 1: "other"}, counts, [error],
+                                     [{"image": "1.png", "overlay": "images/1.jpg"}], 5)
+            write_csv(diag / "errors.csv", [error])
+            report = read_json(diag / "report.json")
+            report["localization_min_iou"] = 0.1
+            write_json(diag / "report.json", report)
+            archive = export_reports(root, Path(temporary) / "exports")
+            with zipfile.ZipFile(archive) as bundle:
+                names = bundle.namelist()
+                document = bundle.read("source-run/index.html").decode()
+                for text in ("Outcomes by true class", "100.0%", "N/A", "Wrong-class pairs", "Examples per class", "IoU=0.43", "localization_and_classification"):
+                    self.assertIn(text, document)
+                for target in re.findall(r'(?:src|href)="([^"]+)"', document):
+                    if target and not target.startswith("https://"):
+                        self.assertIn("source-run/" + unquote(target), names)
+                self.assertTrue(any(name.endswith("gt_error_rates.png") for name in names))
+                self.assertTrue(any(name.endswith("error_examples.csv") for name in names))
+
     def test_export_has_offline_links_and_excludes_weights_caches_training_charts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "source-run"
@@ -107,7 +155,9 @@ class ReportTests(unittest.TestCase):
             start = next((i for i, line in enumerate(lines) if re.match(r'# (?:RUN_DIR = train_run|run_command|RUN_NAME =)', line)), None)
             if start is not None:
                 uncommented = '\n'.join(line[2:] if line.startswith('# ') else line for line in lines[start:])
-                ast.parse(uncommented)
+                optional_tree = ast.parse(uncommented)
+                commands.extend(node.value for node in ast.walk(optional_tree)
+                                if isinstance(node, ast.Constant) and isinstance(node.value, str))
         for name in ("evaluate.py", "diagnose.py", "export_reports.py"):
             self.assertIn(name, commands)
             self.assertTrue(Path(name).is_file())

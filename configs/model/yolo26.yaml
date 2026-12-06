@@ -11,6 +11,8 @@ workers: 2
 fraction: 1.0
 # Ultralytics train arguments. Null values use the installed Ultralytics defaults.
 train_args:
+  # Class-frequency weighting power: 0 disables, 0.25 is a mild starting point, 1 is full inverse frequency.
+  cls_pw: 0.0
   optimizer: auto
   lr0: 0.01
   lrf: 0.01

@@ -332,6 +332,7 @@ def run_evaluation(cfg):
                                      gt_matches, cfg.evaluation.small_object_area_cutoffs_px2))
         source = read_json(analysis_manifest_path(root, cfg))
         summary = {"run_name": source["run_name"], "artifact_uri": source["artifact_uri"],
+                   "annotation_preparation": source.get("annotation_preparation", {}),
                    "source_run_id": source["run_id"], "source_wandb_url": source.get("wandb_url"),
                    "checkpoint_sha256": source["checkpoint_sha256"], "validation_split_sha256": source["validation_split_sha256"],
                    "validation_images": len(records), "ultralytics": native_scores,

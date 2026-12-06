@@ -61,16 +61,16 @@ def _precision_metrics(precision, iou_thresholds):
 
 
 def _load_validation_ground_truth(data_root, prepared_dir):
-    from src.data import resolve_data_root
+    from src.data import prepared_annotation_csv, resolve_data_root
     data_root = resolve_data_root(data_root)
     prepared_dir = Path(prepared_dir).expanduser().resolve()
-    source = data_root / "traffic_train" / "annotation.csv"
     split_path = prepared_dir / "split.json"
-    if not source.is_file():
-        raise FileNotFoundError(f"Annotation CSV not found: {source}")
     if not split_path.is_file():
         raise FileNotFoundError(f"Prepared split manifest not found: {split_path}")
     split = json.loads(split_path.read_text(encoding="utf-8"))
+    source = prepared_annotation_csv(data_root, prepared_dir)
+    if not source.is_file():
+        raise FileNotFoundError(f"Annotation CSV not found: {source}")
     val_ids = {int(value) for value in split["splits"]["val"]}
 
     image_map = {}

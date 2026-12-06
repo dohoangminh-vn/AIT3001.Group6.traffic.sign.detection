@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from src.data import prepare, resolve_data_root
+from src.data import preparation_options, prepare, prepared_annotation_csv, resolve_data_root
 from src.preprocess import inverse_bbox_xyxy, letterbox_geometry, online_geometry_transforms
 from src.run_naming import make_run_name
 from src.small_object_metrics import (
@@ -190,9 +190,11 @@ def train(cfg):
     validate_evaluation_config(
         cfg.evaluation.inference, cfg.evaluation.small_object_area_cutoffs_px2
     )
-    prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction)
+    prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
+            **preparation_options(cfg.data))
     from src.data import read_annotations
-    image_records, _ = read_annotations(cfg.data.root)
+    image_records, _ = read_annotations(cfg.data.root,
+                                        annotation_csv=prepared_annotation_csv(cfg.data.root, cfg.data.prepared_dir))
     split_manifest = json.loads((Path(cfg.data.prepared_dir) / "split.json").read_text(encoding="utf-8"))
     subsets = {int(image_id): subset for subset, ids in split_manifest["splits"].items()
                for image_id in ids}

@@ -3,6 +3,7 @@
 Example:
     python visualize_image.py 9738
     python visualize_image.py 9738 --output outputs/eda/review_9738.png
+    python visualize_image.py 9152 --deduplicate
 """
 
 import argparse
@@ -24,11 +25,13 @@ def _font(size, ImageFont):
     return ImageFont.load_default()
 
 
-def _read_annotations(data_root):
-    annotation_path = data_root / "traffic_train" / "annotation.csv"
+def _read_annotations(data_root, deduplicate=False, annotation_csv=None):
+    """Optionally keep the first annotation per image, exact xywh bbox, and class."""
+    annotation_path = Path(annotation_csv).expanduser().resolve() if annotation_csv else data_root / "traffic_train" / "annotation.csv"
     if not annotation_path.is_file():
         raise FileNotFoundError(f"Annotation CSV not found: {annotation_path}")
     grouped = {}
+    seen_annotations = set()
     with annotation_path.open(encoding="utf-8-sig", newline="") as stream:
         for line_number, row in enumerate(csv.DictReader(stream), 2):
             try:
@@ -49,6 +52,11 @@ def _read_annotations(data_root):
                     "bbox": (x, y, width, height),
                     "box": (x, y, x + width, y + height),
                 }
+                if deduplicate:
+                    key = (row["image_id"], annotation["category_id"], annotation["bbox"])
+                    if key in seen_annotations:
+                        continue
+                    seen_annotations.add(key)
                 grouped.setdefault(row["image_id"], []).append(annotation)
             except (KeyError, TypeError, ValueError, SyntaxError) as error:
                 raise ValueError(f"{annotation_path}, row {line_number}: {error}") from error
@@ -117,10 +125,12 @@ def _render_image(image_id, selected, data_root, output_path):
     return output_path
 
 
-def visualize(image_id, data_root="archive/za_traffic_2020", output=None):
-    """Render all raw annotation rows for image_id and save a PNG."""
+def visualize(image_id, data_root="archive/za_traffic_2020", output=None, deduplicate=False, annotation_csv=None):
+    """Render annotations, optionally collapsing exact same-class duplicates."""
     data_root = Path(data_root).expanduser().resolve()
-    grouped = _read_annotations(data_root)
+    if data_root.name == "traffic_train":
+        data_root = data_root.parent
+    grouped = _read_annotations(data_root, deduplicate=deduplicate, annotation_csv=annotation_csv)
     image_id = str(image_id)
     if image_id not in grouped:
         raise ValueError(f"No labeled image found with image_id={image_id}")
@@ -129,10 +139,13 @@ def visualize(image_id, data_root="archive/za_traffic_2020", output=None):
     return _render_image(image_id, grouped[image_id], data_root, output_path)
 
 
-def visualize_street(street_id, data_root="archive/za_traffic_2020", output_dir=None, limit=30):
-    """Render images belonging to a street as individual PNG files."""
+def visualize_street(street_id, data_root="archive/za_traffic_2020", output_dir=None, limit=30, deduplicate=False,
+                     annotation_csv=None):
+    """Render street images, optionally collapsing exact same-class duplicates."""
     data_root = Path(data_root).expanduser().resolve()
-    grouped = _read_annotations(data_root)
+    if data_root.name == "traffic_train":
+        data_root = data_root.parent
+    grouped = _read_annotations(data_root, deduplicate=deduplicate, annotation_csv=annotation_csv)
     image_ids = sorted(
         (image_id for image_id, annotations in grouped.items()
          if any(row["street_id"] == str(street_id) for row in annotations)),
@@ -164,15 +177,21 @@ def main():
     parser.add_argument("--output-dir", help="Directory for street PNGs (default: outputs/visualizations/street_<id>)")
     parser.add_argument("--limit", type=int, default=30,
                         help="Maximum street images to render; use 0 for all (default: 30)")
+    parser.add_argument("--deduplicate", action="store_true",
+                        help="Keep only the first box per image with identical xywh coordinates and class; "
+                             "different-class and near-identical boxes remain visible")
+    parser.add_argument("--annotation-csv", help="Optional effective_annotations.csv; images remain under --data-root")
     args = parser.parse_args()
     if bool(args.image_id) == bool(args.street_id):
         parser.error("provide either image_id or --street-id")
     if args.street_id:
         if args.output:
             parser.error("--output is for one image; use --output-dir with --street-id")
-        visualize_street(args.street_id, args.data_root, args.output_dir, args.limit)
+        visualize_street(args.street_id, args.data_root, args.output_dir, args.limit,
+                         deduplicate=args.deduplicate, annotation_csv=args.annotation_csv)
     else:
-        visualize(args.image_id, args.data_root, args.output)
+        visualize(args.image_id, args.data_root, args.output, deduplicate=args.deduplicate,
+                  annotation_csv=args.annotation_csv)
 
 
 if __name__ == "__main__":

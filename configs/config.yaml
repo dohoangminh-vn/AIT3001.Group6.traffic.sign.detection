@@ -8,6 +8,9 @@ data:
   prepared_dir: data/za_traffic_yolo_street
   image_size: 640
   val_fraction: 0.2
+  same_class_merge_iou: null  # Set 0.5 to enable complete-link grouping and medoid selection.
+  annotation_corrections: null  # Reviewed decisions.csv with its sibling decisions.manifest.json.
+  split_manifest: null  # Optional existing split.json; otherwise split before near-duplicate cleaning.
 augmentation:
   enabled: true
 training_validation:
@@ -34,6 +37,8 @@ evaluation:
   small_object_area_cutoffs_px2: [128, 256, 512, 1024]
 
 diagnostic:
+  localization_min_iou: 0.1
+  examples_per_error: 5
   checkpoint: null
   imgsz: ${model.imgsz}
   conf: 0.25
