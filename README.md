@@ -226,22 +226,26 @@ Each attempt has a unique directory; the manifest records its status and exact p
 
 ## Local video demo (Streamlit)
 
-The demo displays annotated frames while inference runs in a background worker.
-It does not need the training dataset. Download the model before presenting; after
-that, inference works offline. Preview speed depends on hardware and is not a
-promise of real-time playback at the source video's FPS.
+The demo plays uploaded video with live, frame-by-frame detection in one large
+preview. It does not preprocess or encode a result video before playback, and it
+does not require FFmpeg or the training dataset. Download the model before
+presenting; after that, inference works offline. Frame skipping is controlled by
+the user: the app never drops extra source frames to catch up when inference is
+slow. Playback slows down when hardware cannot keep up.
 
 Install in an environment compatible with the pinned training dependencies
-(Python 3.11 or 3.12 is recommended). Install a CUDA-enabled PyTorch build appropriate
+(Python 3.11+ is required by the pinned OpenVINO runtime). Install a CUDA-enabled PyTorch build appropriate
 for your machine if using an NVIDIA GPU; the app also supports CPU inference.
 
 ```powershell
 python -m pip install -r requirements-demo.txt
 ```
 
-Install FFmpeg with the `libx264` encoder and put its `bin` directory on PATH, then
-restart the terminal. On Windows, one installation option is
-`winget install --id Gyan.FFmpeg -e`. Verify it with `ffmpeg -version`.
+The demo defaults to **OpenVINO FP32** on CPU. In **Cài đặt nâng cao → Backend**,
+choose **PyTorch** to compare with the original runtime (Auto/CPU/CUDA), or launch
+with `--backend pytorch`. OpenVINO is pinned in the demo requirements; the training
+requirements remain independent of it. A missing OpenVINO installation is shown
+with an install command, and the backend selector remains available.
 
 Log into W&B using `wandb login` (or provide `WANDB_API_KEY` through your environment).
 Copy the artifact reference from your completed training run and replace `<run_id>`:
@@ -251,6 +255,55 @@ python download_demo_model.py "ducholmes-vietnam-national-university-hanoi/Traff
 python -m streamlit run demo.py --server.address 127.0.0.1 -- --checkpoint outputs/demo/model/best.pt
 ```
 
+OpenVINO converts the selected checkpoint once, before video playback, and reuses
+the completed export under `outputs/demo/model/openvino_fp32/`. To prepare it
+explicitly before opening the UI:
+
+```powershell
+python export_demo_openvino.py --checkpoint outputs/demo/model/best.pt --imgsz 640
+```
+
+The conversion uses FP32 (`quantize=32`), batch 1, dynamic shapes and no embedded
+NMS. Dynamic shapes preserve the same rectangular letterboxing as PyTorch for
+landscape/portrait frames; the inference size remains the selected value. The
+runtime is explicitly targeted at the Intel **CPU**, with FP32 precision on
+Windows and the Ultralytics OpenVINO `LATENCY` performance hint. A dummy frame
+initializes the predictor once so reading class names on UI reruns does not
+recompile a throwaway model. The real video's first inference still warms up its
+actual input shape before the playback clock starts.
+The OpenVINO worker also caps PyTorch's pre/postprocessing threads at two, matching
+Ultralytics' backend setup, so idle OpenMP threads do not compete with OpenVINO.
+
+Each cache entry records the source checkpoint SHA-256, inference size, export
+settings and Ultralytics/OpenVINO versions in `export.json`. Changing weights,
+size or package version creates a separate cache entry. Conversion stages a copy
+of the weights and publishes a complete model directory; the source checkpoint
+is not modified. Incomplete, unreadable or mismatched cache entries trigger an
+automatic rebuild into a separate cache generation. Existing bundles are kept,
+including ones another Windows session may have open, and later runs reuse the
+valid rebuilt bundle. A failed conversion leaves the previous cache untouched.
+Exports need no calibration data or training dataset.
+
+A local CPU check used the existing checkpoint at inference size 640 in separate
+processes for PyTorch and OpenVINO, with three warmups and three repeats. Median
+headless results on the i7-8665U were:
+
+| Measurement | PyTorch | OpenVINO FP32 |
+| --- | --- | --- |
+| Prediction call, mean over the same 20 samples | 160.3 ms | 134.3 ms |
+| Video worker, skip 0 | 3.92 FPS | 4.31 FPS |
+| Video worker, skip 4 | 2.93 FPS | 3.85 FPS |
+
+The sample check used 16 validation images and four video frames. Both runtimes
+produced the same eight detections with matching classes; minimum matched box IoU
+was 0.999999, maximum coordinate difference was 0.000031 pixels and maximum
+confidence difference was below 0.000001. Preprocessed tensor shapes matched.
+The serialized graph's floating constants were FP32, and the runtime reported
+CPU execution, float32 precision and LATENCY mode. This is a numerical smoke
+check, not a full-dataset mAP evaluation. Worker measurements used the same first
+60 source frames and manual skip settings; they exclude browser rendering and
+model startup. CPU timing varies, and this improvement does not reach 25–30 FPS.
+
 Use the **model** artifact (`run_<run_id>_model:best`), rather than the periodic
 recovery checkpoint. You can replace `:best` with an immutable version such as
 `:v0`. The downloader records the resolved artifact version and digest beside
@@ -258,39 +311,107 @@ recovery checkpoint. You can replace `:best` with an immutable version such as
 that checkpoint path when starting Streamlit. Model files and outputs are ignored
 by Git. See the official [W&B artifact download documentation](https://docs.wandb.ai/models/artifacts/download-and-use-an-artifact).
 
-Upload an MP4 up to 200 MB, set confidence, and click **Chạy**. Advanced controls
-include inference size, Auto/CPU/CUDA, frame stride, labels/confidence, box width
-and class filtering. Auto chooses CUDA when available, otherwise CPU. CUDA is
-hidden when unavailable. Selecting no classes produces the original frames without
-running detection. Confidence text is shown alongside labels when labels are enabled.
+Choose settings in the sidebar, then upload an MP4 up to 200 MB. Playback starts
+automatically as soon as the upload and first inference are ready. The first
+inference warms up the model before the playback clock starts, so model startup
+does not skip the beginning of the video. Advanced controls include inference
+size, runtime backend, labels/confidence, box width and class filtering. With
+PyTorch, Auto chooses CUDA when available, otherwise CPU; CUDA is hidden when
+unavailable. OpenVINO FP32 exposes CPU only. Selecting no
+classes displays the original frames with detection FPS equal to zero.
+Confidence text is shown alongside labels when labels are enabled.
 
-The app locks settings during processing. **Dừng** requests cancellation; it takes
-effect after the current frame's inference finishes or during encoding. After
-completion or cancellation, change settings and start a new run from the beginning.
-Closing the browser is not a cancellation request: use **Dừng** first and wait for
-confirmation before closing it.
+The sidebar's **Bỏ qua giữa hai lần nhận diện (frame)** slider ranges from 0 to 29
+(default 0). A value of 0 processes every frame; 2 processes frames 0, 3, 6, ...;
+4 processes frames 0, 5, 10, ... . This exact sampling pattern is preserved even
+when inference is slow. Stop the video, change this setting and replay to apply it.
+Skipped frames are decoded without retrieving/rendering them and do not run the
+model. Increasing this value reduces the number of predictions, but does not make
+an individual prediction faster or increase the smoothness of the preview.
 
-Preview refreshes at most 10 times per second. Source-video playback and prediction
-preview are independent, not synchronized. FPS reports processed frames per second,
-including inference/render/write work; final elapsed time also includes encoding.
-Stride N processes frames 0, N, 2N, ... and exports at source FPS / N, keeping the
-approximate original playback duration. Larger inference sizes may help small signs
-but cost more time and memory. NMS IoU is fixed at 0.75 and max detections at 300.
+The app locks settings and uploads during playback. **Dừng** requests cancellation;
+it takes effect after the current frame's inference or interrupts a playback wait.
+After completion or cancellation, change settings and use **Chạy lại từ đầu** to
+restart. A new upload automatically starts a new run; ordinary UI reruns never
+restart an existing upload. Closing the browser is not a cancellation request:
+use **Dừng** first and wait for confirmation before closing it.
 
-Completed results are silent H.264 MP4s that autoplay directly in the prediction
-panel, with browser playback controls; no download is required. Jobs live under
-`outputs/demo/jobs/<unique-id>/`, with their input, result
-and settings. Intermediate AVI/partial MP4 files are removed on completion, errors
-or cancellation. Completed jobs are retained; remove old job directories manually
-when the app is stopped to reclaim disk space. Long videos need extra disk space
-for the intermediate AVI and memory for Streamlit's video serving.
+The UI checks for new previews at most 30 times per second and replaces the image
+only when its sequence changes. The worker encodes each new 960x540 RGB preview
+once as JPEG at quality 100; Streamlit receives those existing bytes without
+encoding the same NumPy image again on every UI tick. The idle image is cached.
+Single-element placeholders outside the polling fragment retain the picture
+between updates without accumulating image elements. Statistics and progress
+refresh at most four times per second during steady playback; first-frame,
+cancellation, error and completion transitions refresh them immediately. A full
+app rerun reseeds the placeholders from the current job's snapshot.
 
-Before presenting, run a short representative video, check labels and inline
-playback, try stopping a job, then disconnect the network and repeat. Keep a
-previously exported result as a presentation backup. A corrupt video, invalid FPS,
-missing FFmpeg, or encoder failure is reported in the UI; FFmpeg failures also
-leave `ffmpeg.log` in that job's directory. Uploading `.mp4` alone does not guarantee
-the original video's codec will play in your browser; use H.264 source video too.
+The project config disables Streamlit's `runner.postScriptGC`. Streamlit 1.58
+otherwise forces a full generation-2 garbage collection after every production
+fragment execution; on the loaded local model that pause measured about 142 ms,
+which is incompatible with a 33 ms refresh interval. Python's normal automatic
+garbage collector remains enabled. Streamlit's AppTest runner skips this forced
+cleanup, so AppTest and worker-only FPS measurements miss its cost. Restart the
+server after changing this setting. If launching outside the project directory,
+pass `--runner.postScriptGC false` before the script's `--` argument separator.
+
+The worker retains only the latest annotated preview, without a growing frame
+queue. Source FPS and the selected skip count determine playback pacing.
+No wall-clock-based frame dropping is used;
+even videos above 30 FPS retain every selected frame and play slower if needed.
+Detection FPS is the number of completed predictions in a rolling one-second
+window (normalized to elapsed playback time during the first second). The initial warmup prediction
+is excluded from this rate. It includes the effect of playback pacing and is not
+a model-only benchmark. The UI also reports source FPS, inference milliseconds per
+frame, skipped frames and source-time progress. Inference timing covers the
+synchronous prediction call, excluding annotation and preview rendering.
+
+Bounding boxes are drawn at source resolution before the complete annotated image
+is scaled into a centered 16:9 preview, with padding for portrait/square videos.
+The picture is never stretched or cropped. Larger inference sizes may help small
+signs but cost more time and memory. NMS IoU is fixed at 0.75 and max detections at
+300. Video audio is not played.
+
+Completion retains the last frame and statistics; it does not switch to a saved
+video player. Jobs live under `outputs/demo/jobs/<unique-id>/`, with their input
+and settings. No intermediate AVI or output MP4 is generated. Jobs are retained;
+remove old job directories manually when the app is stopped to reclaim disk space.
+
+Before presenting, run a short representative video, verify that detection appears
+before the video ends, check FPS/progress, try stopping and replaying, then
+disconnect the network and repeat. A corrupt video, invalid FPS metadata, or an
+inference failure is reported in the UI. FPS depends on the model, inference size,
+video resolution and available CPU/GPU; each selected frame is processed in order
+and each prediction takes its actual inference time. Source progress can advance
+slower than elapsed wall time when inference is slow.
+
+Display optimization does not change the checkpoint, inference size, bounding-box
+rendering or fixed source-frame sampling. It removes duplicate JPEG work and UI
+updates; the inference rate can still limit visible motion. When comparing
+performance, warm up the model, use identical source frames/settings and report
+preview construction, JPEG encoding and image-update work separately from model
+inference and browser rendering.
+
+A local headless comparison on an Intel i7-8665U used the existing checkpoint,
+`imgsz=640`, the first 60 source frames of the same clip, three warmup predictions
+and three runs per configuration. Both versions processed exactly 60 frames at
+skip 0 and 12 at skip 4. The main thread exercised Streamlit's image conversion
+path at up to 30 Hz while the real inference worker ran in the background.
+The following are medians; FPS excludes the first prediction/startup:
+
+| Configuration | JPEG encodes before → after | Processing FPS before → after |
+| --- | --- | --- |
+| Skip 0 | 853 → 60 | 2.04 → 2.88 |
+| Skip 4, initial comparison | 157 → 12 | 2.13 → 1.51 |
+| Skip 4, confirmation without concurrent tests | 183 → 12 | 1.79 → 2.22 |
+
+These measurements exclude network transfer, browser rendering and full widget
+marshalling. Source-resolution preview construction remained about 54–58 ms per
+processed frame in the confirmation run; JPEG encoding moved from the UI thread
+to the worker and cost about 12 ms per processed frame. Total FPS was noisy:
+one confirmation run averaged about 855 ms per prediction versus about 319 ms
+in another optimized run. Duplicate image work was consistently removed, but
+these results do not establish a stable browser FPS improvement or a 30 FPS target.
 
 The demo requirements pin Starlette alongside Streamlit. With Streamlit 1.58.0,
 newer Starlette media middleware can cause `Expected ASGI message

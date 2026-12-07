@@ -4,10 +4,26 @@ import asyncio
 import gzip
 import importlib.util
 import unittest
+from unittest.mock import patch
 
 
 @unittest.skipUnless(importlib.util.find_spec("streamlit"), "Streamlit is optional")
 class DemoMediaTests(unittest.TestCase):
+    def test_encoded_preview_passes_through_streamlit_without_reencoding(self):
+        import numpy as np
+        from streamlit.elements.lib import image_utils
+        from streamlit.elements.lib.layout_utils import LayoutConfig
+        from src.video_demo import encode_preview
+
+        preview = np.full((540, 960, 3), [140, 70, 20], dtype=np.uint8)
+        encoded = encode_preview(preview)
+        # Match the previous Streamlit numpy->JPEG path, including quality.
+        self.assertEqual(encoded, image_utils._np_array_to_bytes(preview, "JPEG"))
+        with patch.object(image_utils, "_pil_to_bytes", wraps=image_utils._pil_to_bytes) as encode:
+            for _ in range(5):
+                image_utils.image_to_url(encoded, LayoutConfig(width="stretch"), False, "RGB", "JPEG", "preview")
+            encode.assert_not_called()
+
     def test_media_responses_send_headers_before_body(self):
         from starlette.responses import Response
         from streamlit.web.server.starlette.starlette_gzip_middleware import MediaAwareGZipMiddleware
