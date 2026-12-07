@@ -18,6 +18,7 @@ training_validation:
   nms_iou: 0.75
   max_detections: 300
 evaluation:
+  split: val  # val or test; training, tuning and diagnostics always use val.
   # Evaluation has its own inference controls; these are not read from the training artifact.
   imgsz: ${model.imgsz}
   batch_size: 16

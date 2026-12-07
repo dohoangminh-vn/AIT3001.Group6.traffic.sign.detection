@@ -60,7 +60,7 @@ def _precision_metrics(precision, iou_thresholds):
     return _mean_valid(ap50_values), _mean_valid(ap_values)
 
 
-def _load_validation_ground_truth(data_root, prepared_dir):
+def _load_validation_ground_truth(data_root, prepared_dir, subset="val"):
     from src.data import prepared_annotation_csv, resolve_data_root
     data_root = resolve_data_root(data_root)
     prepared_dir = Path(prepared_dir).expanduser().resolve()
@@ -71,7 +71,9 @@ def _load_validation_ground_truth(data_root, prepared_dir):
     source = prepared_annotation_csv(data_root, prepared_dir)
     if not source.is_file():
         raise FileNotFoundError(f"Annotation CSV not found: {source}")
-    val_ids = {int(value) for value in split["splits"]["val"]}
+    if subset not in ("val", "test") or not split["splits"].get(subset):
+        raise ValueError(f"Dataset has no requested evaluation split: {subset}")
+    val_ids = {int(value) for value in split["splits"][subset]}
 
     image_map = {}
     annotation_map = {}

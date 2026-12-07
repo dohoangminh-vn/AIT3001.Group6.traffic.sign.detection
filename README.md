@@ -13,9 +13,64 @@ python -m unittest discover -s tests -v
 
 The dataset root contains traffic_train/annotation.csv, traffic_train/images/ and the unlabeled traffic_public_test/images/. Sources are read-only.
 
-Preparation deduplicates identical same-class boxes and splits by street so every street belongs to one split. It saves CSV hash, seed, split policy, image/street IDs and class counts in split.json, plus source-relative train.txt/val.txt. Images are symlinked when supported, otherwise copied. Letterboxing happens online; no resized dataset is written.
+Preparation deduplicates identical same-class boxes and splits by street so every street belongs to one split. It saves CSV hash, seed, split policy, image/street IDs and class counts in split.json, plus source-relative train.txt/val.txt (and test.txt for three-way manifests). Images are symlinked when supported, otherwise copied. Letterboxing happens online; no resized dataset is written.
 
 Use a new data.prepared_dir when CSV, seed, validation fraction or split policy changes. Prepared image symlinks and absolute data.yaml paths are not portable report artifacts.
+
+### Fixed train/validation/test split
+
+`splits/train_val_test_v1.json` preserves **3,613 training images (27 streets)**.
+The original 887 validation images become **486 val images (5 streets)** and
+**401 test images (6 streets)**. The target is 50/50; complete streets and class
+balance determine the actual counts. Membership uses original exact-deduplicated
+annotations before cleaning/corrections. Share this committed manifest across models.
+
+To reproduce it at a new output path (existing files are never overwritten):
+
+```bash
+python split_validation.py --data-root /path/to/za_traffic_2020 \
+  --source-split annotation_patches/cross_class_v1/decisions.manifest.json \
+  --test-fraction 0.5 --seed 42 --output /new/path/split.json
+```
+
+`--source-split` also accepts the original prepared `split.json`. Use the committed
+manifest directly to prepare data and start a **new run from recipe pretrained weights**:
+
+```bash
+python train.py prepare_only=true data.root=/path/to/za_traffic_2020 \
+  data.prepared_dir=data/traffic_three_way \
+  data.split_manifest=splits/train_val_test_v1.json data.same_class_merge_iou=0.5
+python train.py model=yolov8 data.root=/path/to/za_traffic_2020 \
+  data.prepared_dir=data/traffic_three_way \
+  data.split_manifest=splits/train_val_test_v1.json data.same_class_merge_iou=0.5 \
+  tracking.name=yolov8-three-way
+```
+
+Add the same `data.annotation_corrections=annotation_patches/cross_class_v1/decisions.csv`
+to both commands if using the completed review package. Its train membership and
+annotation identity remain protected; only the held-out partition can change.
+Training uses val for checkpoint selection/early stopping; test is excluded.
+Do not resume an old training run after changing its validation split.
+
+Evaluate the immutable W&B model artifact twice, changing only `evaluation.split`:
+
+```bash
+python evaluate.py 'analysis.checkpoint=wandb://entity/project/run_ID_model:v1' \
+  data.root=/path/to/za_traffic_2020 data.prepared_dir=data/eval_three_way \
+  data.split_manifest=splits/train_val_test_v1.json evaluation.split=val
+python evaluate.py 'analysis.checkpoint=wandb://entity/project/run_ID_model:v1' \
+  data.root=/path/to/za_traffic_2020 data.prepared_dir=data/eval_three_way \
+  data.split_manifest=splits/train_val_test_v1.json evaluation.split=test
+```
+
+The default is `val`; requesting a missing test split is an error. Results, snapshots
+and W&B metrics are separated by subset and baseline/tuned variant. Keep inference
+settings identical across both evaluations. Tune only on val (pass the same manifest
+to `tune.py`), then explicitly pass the chosen confidence/NMS to both evaluations.
+Diagnostics also use val. For old checkpoints selected on the full validation set,
+the test results are retrospective, not independent; metrics and HTML record this
+overlap. Artifacts without context remain usable with a warning, but their train
+membership cannot be verified. The Kaggle notebook defaults to this fixed manifest.
 
 ### Optional same-class annotation cleaning
 
@@ -113,7 +168,7 @@ python train.py prepare_only=true data.root=archive/za_traffic_2020 \
   data.annotation_corrections=annotation_patches/cross_class_v1/decisions.csv
 ```
 
-Preparation validates the hashes and reuses the review's original street split; an explicit `data.split_manifest` must have the same membership. It applies decisions **after** automatic same-class cleaning, then writes the final `effective_annotations.csv`, YOLO labels, `annotation_corrections_audit.csv`, correction counts, and a copy of the decision package. The existing `cleaning_by_*.csv` tables and removal audit describe the automatic stage before manual decisions. Never edit an existing prepared snapshot or its YOLO labels directly; changing decisions requires a new `data.prepared_dir`.
+Preparation validates the hashes and reuses the review's original street split; an explicit `data.split_manifest` must preserve train and the combined held-out pool, and may subdivide val into val/test. It applies decisions **after** automatic same-class cleaning, then writes the final `effective_annotations.csv`, YOLO labels, `annotation_corrections_audit.csv`, correction counts, and a copy of the decision package. The existing `cleaning_by_*.csv` tables and removal audit describe the automatic stage before manual decisions. Never edit an existing prepared snapshot or its YOLO labels directly; changing decisions requires a new `data.prepared_dir`.
 
 In `notebooks/kaggle_pipeline.ipynb`, set `ANNOTATION_CORRECTIONS = 'annotation_patches/cross_class_v1/decisions.csv'` after committing the completed review, and checkout that commit with `REPO_REF`. The notebook forwards this option to prepare, smoke, train and resume and gives the prepared directory a patch-version suffix. The default `None` preserves the previous behavior; incomplete reviews cannot start training.
 
@@ -161,7 +216,7 @@ python evaluate.py \
   evaluation.amp=true
 ```
 
-This also works in a new Kaggle session. Analysis caches the immutable W&B model, restores its config, and checks CSV/split identity. Current CLI overrides take precedence; changing source data/split is rejected. A local checkpoint is supported with an analysis.run_dir containing the saved config and split/split.json. Older weights-only artifacts need republishing with context for this workflow.
+This also works in a new Kaggle session. Analysis caches the immutable W&B model, restores its config, and checks CSV, annotation and train membership identity. An explicit `data.split_manifest` may repartition the held-out pool while keeping train unchanged; changing source data or train membership is rejected. Post-training stages require a W&B model artifact URI. Older weights-only artifacts use the current configuration with a warning that training membership cannot be verified.
 
 Evaluation batch defaults to 1 independently of training. Native AP uses confidence 0.001. Operating micro-P/R/F1 use evaluation.conf=0.25 and evaluation.match_iou=0.5. Matching IoU differs from NMS IoU. Ultralytics AP and supplemental COCO AP are labeled separately.
 

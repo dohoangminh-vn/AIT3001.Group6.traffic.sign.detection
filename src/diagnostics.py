@@ -548,13 +548,15 @@ def _error_records(image_name, ground_truths, predictions, matching, names):
     return records
 
 
-def _load_dataset(data_yaml):
+def _load_dataset(data_yaml, split="val"):
     data_yaml = Path(data_yaml)
     config = yaml.safe_load(data_yaml.read_text(encoding="utf-8"))
     dataset_root = Path(config.get("path") or data_yaml.parent)
     if not dataset_root.is_absolute():
         dataset_root = (data_yaml.parent / dataset_root).resolve()
-    validation = config["val"]
+    if split not in ("val", "test") or split not in config:
+        raise ValueError(f"Dataset has no requested evaluation split: {split}")
+    validation = config[split]
     if isinstance(validation, list):
         raise ValueError("Diagnostic mode expects one validation image directory")
     val_path = Path(validation)
@@ -584,7 +586,7 @@ def _load_dataset(data_yaml):
         names = {int(key): str(value) for key, value in names_config.items()}
     else:
         raise ValueError("data.yaml names must be a list or class-ID mapping")
-    label_dir = data_yaml.parent / "labels" / "val"
+    label_dir = dataset_root / "labels" / split
     return image_paths, label_dir, names
 
 

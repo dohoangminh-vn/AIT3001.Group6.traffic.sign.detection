@@ -13,7 +13,7 @@ class TuningTests(unittest.TestCase):
     def test_confidence_sweep_reuses_cpu_predictions_and_records_identity(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            source_fixture(root)
+            expected = source_fixture(root)
             cfg = config()
             cfg.analysis.checkpoint = str(root / "best.pt")
             cfg.analysis.run_dir = str(root)
@@ -24,6 +24,7 @@ class TuningTests(unittest.TestCase):
                                         {"class_id": 0, "box": [30, 30, 40, 40], "confidence": 0.1}]}]
             ultralytics = SimpleNamespace(YOLO=MagicMock(), settings=MagicMock())
             with patch.dict("sys.modules", {"ultralytics": ultralytics}), \
+                 patch("src.tuning.resolve_analysis", return_value=(cfg, root, root / "best.pt", expected)), \
                  patch("src.tuning.prepare_analysis", return_value="data.yaml"), \
                  patch("src.tuning.collect_predictions", return_value=(records, {0: "sign"})) as collect:
                 output = run_tuning(cfg)
@@ -32,7 +33,7 @@ class TuningTests(unittest.TestCase):
             self.assertEqual(result["selected_thresholds"]["conf"], 0.5)
             self.assertTrue(result["checkpoint_sha256"])
             self.assertTrue(result["validation_split_sha256"])
-            self.assertEqual(result["imgsz"], 960)
+            self.assertEqual(result["imgsz"], cfg.tuning.imgsz)
 
     def test_nan_threshold_is_rejected(self):
         cfg = config()

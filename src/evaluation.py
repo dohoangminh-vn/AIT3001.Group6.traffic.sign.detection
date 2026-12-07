@@ -8,7 +8,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, write_csv, write_json
+from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, split_hash, write_csv, write_json
 from src.diagnostics import _load_dataset, _read_ground_truth, _read_predictions, match_detections
 
 
@@ -21,7 +21,7 @@ def precision_recall(tp, fp, fn):
 
 def collect_predictions(model, data_yaml, cfg, confidence, nms_iou, section, max_detections=None):
     """Keep only CPU lists; never retain Results or CUDA tensors between images."""
-    images, labels, names = _load_dataset(data_yaml)
+    images, labels, names = _load_dataset(data_yaml, split=str(getattr(section, "split", "val")))
     device = _device_ids(section.device)[0]
     predictions = model.predict(
         source=[str(path) for path in images], stream=True, save=False, verbose=False,
@@ -92,7 +92,7 @@ def _multi_gpu_prediction_worker(checkpoint, image_paths, output_path, device, b
 def collect_predictions_multi_gpu(checkpoint, data_yaml, cfg, confidence, nms_iou, section,
                                   max_detections=None):
     """Shard validation images across selected GPUs, then merge predictions on CPU."""
-    images, labels, names = _load_dataset(data_yaml)
+    images, labels, names = _load_dataset(data_yaml, split=str(getattr(section, "split", "val")))
     devices = _device_ids(section.device)
     shards = [images[index::len(devices)] for index in range(len(devices))]
     batch_size = max(1, math.ceil(int(section.batch_size) / len(devices)))
@@ -258,11 +258,16 @@ def run_evaluation(cfg):
         ultralytics_device = devices[0]
         native_batch_size = max(1, math.ceil(int(cfg.evaluation.batch_size) / len(devices)))
         data_yaml = prepare_analysis(cfg, expected)
+        subset = str(cfg.evaluation.split)
+        actual_split = read_json(Path(data_yaml).parent / "split.json")
+        if not actual_split["splits"].get(subset):
+            raise ValueError(f"Dataset has no requested evaluation split: {subset}")
         from ultralytics import YOLO, settings
         settings.update({"wandb": False})
         model = YOLO(str(checkpoint))
         # Native AP/curves are computed first; no training model exists in this process.
         native = model.val(
+            split=subset,
             data=str(data_yaml), imgsz=int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), batch=native_batch_size,
             device=int(ultralytics_device) if ultralytics_device.isdigit() else ultralytics_device,
             half=bool(cfg.evaluation.amp) and ultralytics_device != "cpu",
@@ -270,7 +275,7 @@ def run_evaluation(cfg):
             max_det=int(cfg.evaluation.inference.max_detections), workers=int(cfg.evaluation.workers),
             plots=False, verbose=False, project=str(output), name="native", exist_ok=True,
         )
-        _, _, names = _load_dataset(data_yaml)
+        _, _, names = _load_dataset(data_yaml, split=subset)
         native_scores = _save_native_metrics(native, names, output)
         # Run the two inference passes with independent GPU lifetimes. Ultralytics
         # validation can retain CUDA allocations until its predictor/results are
@@ -312,7 +317,7 @@ def run_evaluation(cfg):
                                            cfg.evaluation.small_object_area_cutoffs_px2)
             curve.append({"confidence": confidence, **scores})
         write_csv(output / "confidence_metrics.csv", curve)
-        dataset, _ = _load_validation_ground_truth(cfg.data.root, cfg.data.prepared_dir)
+        dataset, _ = _load_validation_ground_truth(cfg.data.root, cfg.data.prepared_dir, subset=subset)
         image_ids = {row["file_name"]: row["id"] for row in dataset["images"]}
         coco_predictions = []
         for record in records:
@@ -332,23 +337,33 @@ def run_evaluation(cfg):
                    "annotation_preparation": source.get("annotation_preparation", {}),
                    "source_run_id": source["run_id"], "source_wandb_url": source.get("wandb_url"),
                    "checkpoint_sha256": source["checkpoint_sha256"], "validation_split_sha256": source["validation_split_sha256"],
-                   "validation_images": len(records), "ultralytics": native_scores,
+                   "evaluation_split": subset, "evaluation_images": len(records),
+                   "evaluation_split_sha256": split_hash(actual_split, subset),
+                   "source_validation_split_sha256": split_hash(expected) if expected is not None else None,
+                   "train_membership_verified": source.get("train_membership_verified", False),
+                   "previously_used_for_model_selection": (bool(
+                       set(actual_split["splits"][subset]) & set(expected["splits"].get("val", [])))
+                       if expected is not None else None),
+                   "ultralytics": native_scores,
                    "coco": {"ap50": coco50, "ap50_95": coco95}, "operating": totals,
                    "confidence": float(cfg.evaluation.conf), "ap_confidence": 0.001,
                    "match_iou": float(cfg.evaluation.match_iou), "nms_iou": float(cfg.evaluation.inference.nms_iou),
                    "imgsz": int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), "tile": cfg.evaluation.tile,
                    "max_detections": int(cfg.evaluation.inference.max_detections),
                    "matching": "Same-class IoU matching first; class mistakes count as FP plus FN; operating scores are micro averages."}
+        if subset == "val":
+            summary["validation_images"] = len(records)  # Compatibility with existing val consumers.
         write_json(output / "metrics.json", summary)
         import wandb
         with wandb.init(project=source["project"], entity=source["entity"], mode=cfg.tracking.mode,
-                        job_type="evaluate", group=source["run_id"], name=f"{source['run_name']}-eval-{output.name}",
+                        job_type="evaluate", group=source["run_id"], name=f"{source['run_name']}-eval-{subset}-{output.name}",
                         dir=str(output), config=summary) as run:
             if source["artifact_uri"]:
                 run.use_artifact(source["artifact_uri"].removeprefix("wandb://"), type="model")
-            values = {f"evaluation/{key}": value for key, value in native_scores.items()}
-            values.update({f"operating/{key}": value for key, value in totals.items()})
-            values.update(_small_object_wandb_metrics(output / "small_object_metrics.csv"))
+            values = {f"evaluation/{subset}/{key}": value for key, value in native_scores.items()}
+            values.update({f"operating/{subset}/{key}": value for key, value in totals.items()})
+            values.update({f"{subset}/{key}": value for key, value in
+                           _small_object_wandb_metrics(output / "small_object_metrics.csv").items()})
             run.log(values)
     return output
 
