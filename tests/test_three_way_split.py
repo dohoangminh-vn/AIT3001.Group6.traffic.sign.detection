@@ -183,8 +183,8 @@ class ThreeWaySplitTests(unittest.TestCase):
         torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
         with patch("src.evaluation.resolve_analysis", return_value=(cfg, root, root / "best.pt", self.parent)), \
              patch.dict("sys.modules", {"ultralytics": ultralytics, "torch": torch, "wandb": MagicMock()}), \
-             patch("src.evaluation._read_predictions", return_value=[]), \
-             patch("src.small_object_metrics.evaluate_coco_predictions", return_value=(0.8, 0.5)), \
+             patch("src.evaluation_common._read_predictions", return_value=[]), \
+             patch("src.evaluation.evaluate_coco_predictions", return_value=(0.8, 0.5)), \
              patch("src.small_object_metrics._run_coco_area_eval", return_value=(0.8, 0.5)):
             outputs = []
             for subset in ("val", "test"):
@@ -259,7 +259,7 @@ class ThreeWaySplitTests(unittest.TestCase):
         data_yaml = prepare(self.root, cfg.data.prepared_dir, split_manifest=self.split_path)
         model = MagicMock()
         model.predict.side_effect = lambda **kw: iter(SimpleNamespace(orig_shape=(16, 16)) for _ in kw["source"])
-        with patch("src.evaluation._read_predictions", return_value=[]):
+        with patch("src.evaluation_common._read_predictions", return_value=[]):
             records, _ = collect_predictions(model, data_yaml, cfg, 0.001, 0.75, cfg.tuning)
         self.assertEqual({int(Path(row["image"]).stem) for row in records}, set(self.split["splits"]["val"]))
 
@@ -291,7 +291,7 @@ class ThreeWaySplitTests(unittest.TestCase):
                 write_json(output, [{"image": p, "predictions": []} for p in paths])
             return SimpleNamespace(start=start, join=lambda: None, exitcode=0)
         context.Process.side_effect = process
-        with patch("src.evaluation.multiprocessing.get_context", return_value=context):
+        with patch("src.evaluation_common.multiprocessing.get_context", return_value=context):
             records, _ = collect_predictions_multi_gpu("best.pt", data_yaml, cfg, 0.001, 0.75, cfg.evaluation)
         self.assertEqual({int(Path(p).stem) for p in shards}, set(self.split["splits"]["test"]))
         self.assertEqual(len(shards), len(set(shards)))

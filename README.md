@@ -220,7 +220,27 @@ This also works in a new Kaggle session. Analysis caches the immutable W&B model
 
 Evaluation batch defaults to 1 independently of training. Native AP uses confidence 0.001. Operating micro-P/R/F1 use evaluation.conf=0.25 and evaluation.match_iou=0.5. Matching IoU differs from NMS IoU. Ultralytics AP and supplemental COCO AP are labeled separately.
 
-Small-object AP uses cumulative overlapping ranges <128, <256, <512 and <1024 px² in original-image coordinates. Recall uses disjoint bins with GT counts. Empty groups are N/A. CPU predictions are reused for all cutoffs. Evaluation logs to its own W&B run linked to the source training run.
+Small-object evaluation is a separate command; `evaluate.py` now writes overall metrics only. Both commands read the same `evaluation.*` runtime settings. Training and Faster R-CNN compatibility settings are unchanged.
+
+### Small signs and visual comparisons
+
+```bash
+python small_evaluate.py \
+  'analysis.checkpoint=wandb://<entity>/<project>/run_<id>_model:vN' \
+  analysis.run_dir=/kaggle/working/traffic_sign_runs/<run-name> \
+  data.root=/kaggle/input/<dataset>/za_traffic_2020 \
+  data.prepared_dir=/kaggle/working/prepared_traffic_signs \
+  evaluation.split=val evaluation.device=0 evaluation.batch_size=1
+```
+
+This runs independently of `evaluate.py`. In the notebook, run the **Small-sign metrics** cell immediately after **Evaluate in a new session**; both use `EVALUATION_ARGS` from setup. After setup and declaring the checkpoint/run directory, the small-sign cell alone produces the report. ZIP packaging remains in the existing Export cell.
+
+The report includes **mAP50, mAP50-95 and operating recall** for GT areas `<128`, `<256`, `<512`, `<1024 px^2` in original images. The main result is `<1024`. AP uses `evaluation.inference.score_threshold` (default 0.001) and COCO maxDets=100; operating recall uses `evaluation.conf` and `evaluation.match_iou` (0.25/0.5). Empty groups are N/A. Recall is also plotted for disjoint area bins. Size is based on the original GT boxes, independently of inference resizing/tiling.
+
+Each attempt under `small_evaluation/<split>/<variant>/` contains `index.html`, metric/size/error CSVs, provenance/config, PNG plots and two galleries: up to **3 images per error type** (miss, wrong class, localization, localization+class, duplicate, extra), plus **6 fixed images selected from GT coverage**. Examples show an overview and 4x crops, GT/prediction IDs, classes, confidence and IoU. Low-IoU associations (minimum 0.1) are diagnostic only. Missed means no associated prediction at the chosen confidence; extra predictions use predicted area, while duplicates refer to small GT.
+
+To reuse the exact six images and crops for an improved model, pass `small_evaluation.sample_manifest=/path/to/baseline/sample_manifest.json`. To also render baseline/current pairs, use `small_evaluation.compare_to=/path/to/baseline/attempt` instead. Save/download the baseline attempt and make it available in the next session. Different weights/imgsz/tiling are allowed; source images, GT, split and size cutoff must agree. Model names and inference settings are printed on comparisons. Both galleries and all tables are included by the existing report exporter; legacy reports remain supported.
+
 
 Each attempt has a unique directory; the manifest records its status and exact path. Failures raise errors and are not reported as success.
 

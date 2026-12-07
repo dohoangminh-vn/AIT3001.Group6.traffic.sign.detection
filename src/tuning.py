@@ -2,7 +2,7 @@
 
 import math
 from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, write_csv, write_json
-from src.evaluation import collect_predictions, operating_metrics
+from src.evaluation_common import collect_predictions, operating_metrics
 
 METRICS = {"map50_95", "map50", "f1", "precision", "recall"}
 

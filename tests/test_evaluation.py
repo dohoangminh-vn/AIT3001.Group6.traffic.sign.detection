@@ -5,28 +5,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from src.analysis import read_json, write_json
-from src.evaluation import _small_object_wandb_metrics, operating_metrics, run_evaluation
+from src.evaluation import operating_metrics, run_evaluation
 from src.small_object_metrics import log_small_object_metrics
 from src.tuning import _map
 from test_analysis import config, source_fixture
 
 
 class OperatingMetricTests(unittest.TestCase):
-    def test_small_object_history_includes_ap_and_counts_and_skips_undefined_ap(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "small.csv"
-            path.write_text(
-                "area_cutoff_px2_exclusive,gt_bbox_count,gt_image_count,ap50,ap50_95\n"
-                "128,3,2,0.0,0.25\n"
-                "256,0,0,,\n",
-                encoding="utf-8",
-            )
-            values = _small_object_wandb_metrics(path)
-        self.assertEqual(values["small_eval/area_lt_128/AP50"], 0.0)
-        self.assertEqual(values["small_eval/area_lt_128/mAP50-95"], 0.25)
-        self.assertEqual(values["small_eval/area_lt_128/gt_bbox_count"], 3)
-        self.assertNotIn("small_eval/area_lt_256/AP50", values)
-
     def test_wrong_class_empty_predictions_and_size_denominators(self):
         records = [{"image": "1.png", "ground_truths": [
             {"class_id": 0, "box": [0, 0, 8, 8]},
@@ -95,8 +80,8 @@ class OperatingMetricTests(unittest.TestCase):
                  patch("src.evaluation.prepare_analysis", return_value=root / "data.yaml"), \
                  patch("src.evaluation._load_dataset", return_value=([], None, {0: "a"})), \
                  patch("src.evaluation.collect_predictions", return_value=(records, {0: "a"})), \
-                 patch("src.small_object_metrics._load_validation_ground_truth", return_value=(dataset, {})), \
-                 patch("src.small_object_metrics.evaluate_coco_predictions", return_value=(0.8, 0.5)), \
+                 patch("src.evaluation._load_validation_ground_truth", return_value=(dataset, {})), \
+                 patch("src.evaluation.evaluate_coco_predictions", return_value=(0.8, 0.5)), \
                  patch("src.small_object_metrics._run_coco_area_eval", return_value=(0.8, 0.5)):
                 output = run_evaluation(cfg)
             self.assertEqual(model.val.call_args.kwargs["conf"], 0.001)
@@ -104,12 +89,12 @@ class OperatingMetricTests(unittest.TestCase):
             summary = read_json(output / "metrics.json")
             self.assertEqual(summary["operating"]["fn"], 1)
             self.assertEqual(summary["ultralytics"]["map50"], 0.8)
-            self.assertTrue((output / "small_object_metrics.csv").is_file())
-            wandb_run = wandb.init.return_value.__enter__.return_value
-            logged = wandb_run.log.call_args.args[0]
-            self.assertIn("val/small_eval/area_lt_128/AP50", logged)
-            self.assertIn("val/small_eval/area_lt_128/gt_bbox_count", logged)
-            self.assertEqual(logged["val/small_eval/area_lt_128/AP50"], 0.8)
+            self.assertFalse((output / "small_object_metrics.csv").exists())
+            self.assertFalse((output / "size_recall.csv").exists())
+            self.assertFalse((output / "ground_truth_matches.csv").exists())
+            logged = wandb.init.return_value.__enter__.return_value.log.call_args.args[0]
+            self.assertFalse(any("small_eval" in key for key in logged))
+
 
 
 if __name__ == "__main__":

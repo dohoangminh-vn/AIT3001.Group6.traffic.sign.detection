@@ -177,6 +177,7 @@ def resolve_analysis(cfg, section="evaluation"):
         raise ValueError("Post-training stages require analysis.checkpoint=wandb://<entity>/<project>/<artifact>:<version>")
     manifest_names = {
         "evaluation": "evaluate_run_manifest.json",
+        "small_evaluation": "small_evaluate_run_manifest.json",
         "tuning": "tune_run_manifest.json",
         "diagnostic": "diagnostic_run_manifest.json",
     }
@@ -310,11 +311,11 @@ def analysis_stage(root, name, cfg):
     if variant not in ("baseline", "tuned"):
         raise ValueError("analysis.variant must be baseline or tuned")
     key = name if name == "tuning" else f"{name}/{variant}"
-    if name == "evaluation":
+    if name in {"evaluation", "small_evaluation"}:
         subset = str(OmegaConf.select(cfg, "evaluation.split", default="val"))
         if subset not in ("val", "test"):
             raise ValueError("evaluation.split must be val or test")
-        key = f"evaluation/{subset}/{variant}"
+        key = f"{name}/{subset}/{variant}"
     path = root / key / f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{uuid4().hex[:6]}"
     path.mkdir(parents=True)
     OmegaConf.update(cfg, "analysis.stage_dir", str(path), force_add=True)

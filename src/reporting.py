@@ -18,7 +18,7 @@ def report_manifest(root):
     """Combine independent stage manifests without replacing training provenance."""
     path = root / "run_manifest.json"
     manifest = read_json(path) if path.is_file() else {}
-    for name in ("evaluate_run_manifest.json", "tune_run_manifest.json", "diagnostic_run_manifest.json"):
+    for name in ("evaluate_run_manifest.json", "small_evaluate_run_manifest.json", "tune_run_manifest.json", "diagnostic_run_manifest.json"):
         path = root / name
         if not path.is_file():
             continue
@@ -124,7 +124,7 @@ def _evaluation_plots(directory):
     if small:
         _plot(directory / "small_object_ap.png", "Small-object AP and recall — cumulative area cutoffs (original pixels)",
               [f"<{row['area_cutoff_px2_exclusive']} px²\nn={row['gt_bbox_count']}" for row in small],
-              {"COCO AP50": [number(row["ap50"]) for row in small],
+              {"COCO mAP50": [number(row["ap50"]) for row in small],
                "COCO mAP50:95": [number(row["ap50_95"]) for row in small],
                "Recall_small": [number(row.get("recall_small")) for row in small]},
               ylabel="Score", bars=True)
@@ -247,7 +247,7 @@ def report_files(root):
     manifest = report_manifest(root)
     candidates = [root / name for name in ("index.html", "run_manifest.json", "resolved_config.yaml", "overrides.yaml", "environment.json")]
     candidates += [root / "split" / name for name in ("split.json", "train.txt", "val.txt", "test.txt")]
-    candidates += [root / name for name in ("evaluate_run_manifest.json", "tune_run_manifest.json", "diagnostic_run_manifest.json")]
+    candidates += [root / name for name in ("evaluate_run_manifest.json", "small_evaluate_run_manifest.json", "tune_run_manifest.json", "diagnostic_run_manifest.json")]
     for name in ("training", "logs"):
         candidates.extend((root / name).rglob("*"))
     for entry in manifest.get("stages", {}).values():
@@ -297,6 +297,11 @@ def render_report(root):
             key = f"evaluation/{subset}/{variant}"
             if key in manifest.get("stages", {}):
                 titles[key] = f"Best model — {subset} — {variant}"
+    for subset in ("val", "test"):
+        for variant in ("baseline", "tuned"):
+            key = f"small_evaluation/{subset}/{variant}"
+            if key in manifest.get("stages", {}):
+                titles[key] = f"Small traffic signs — {subset} — {variant}"
     for key, title in titles.items():
         entry = manifest.get("stages", {}).get(key, {})
         status = entry.get("status", "not_run")
@@ -318,7 +323,15 @@ def render_report(root):
                 if summary.get("train_membership_verified") is False:
                     content += '<p>Training membership could not be verified from this artifact.</p>'
                 content += '<details><summary>Evaluation settings and provenance</summary><pre>' + esc(json.dumps(summary, indent=2, ensure_ascii=False)) + '</pre></details>'
-                content += '<p>Small-object AP and Recall_small use cumulative area cutoffs. Recall_small uses the configured operating confidence and matching IoU; the separate size-recall table uses disjoint area ranges. Empty groups: N/A; AP confidence = 0.001.</p>'
+                if (directory / "small_object_metrics.csv").is_file():
+                    content += '<p>Small-object AP and Recall_small use cumulative area cutoffs. Recall_small uses the configured operating confidence and matching IoU; the separate size-recall table uses disjoint area ranges. Empty groups: N/A; AP confidence = 0.001.</p>'
+            elif key.startswith("small_evaluation/"):
+                summary = read_json(directory / "metrics.json")
+                cards = {"mAP50_small": summary["map50_small"], "mAP50–95_small": summary["map50_95_small"], "Recall_small": summary["recall_small"]}
+                content += '<div class="cards">' + ''.join(
+                    f'<div class="card"><span>{esc(label)}</span><strong>{"N/A" if value is None else f"{value:.3f}"}</strong></div>'
+                    for label, value in cards.items()) + '</div>'
+                content += f'<p><a href="{url(directory / "index.html")}">Open small-sign metrics, error examples and fixed comparison images</a></p>'
             elif key == "tuning":
                 _tuning_plots(directory)
                 content += '<p>Thresholds were selected on validation; these are not independent test results.</p>'
