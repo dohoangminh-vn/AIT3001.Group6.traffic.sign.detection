@@ -1,0 +1,1841 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Phát hiện biển báo giao thông Việt Nam — AIT3001 Nhóm 6</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg-outer: #e2e8f0;
+      --bg-slide: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-tint: #f1f5f9;
+      --ink-main: #0f172a;
+      --ink-muted: #475569;
+      --ink-soft: #64748b;
+      --border: #cbd5e1;
+      --border-soft: #e2e8f0;
+      --primary: #0369a1;       /* Academic Blue */
+      --primary-soft: #e0f2fe;
+      --teal: #0f766e;          /* Teal accent */
+      --teal-soft: #ccfbf1;
+      --amber: #b45309;         /* Warm Amber */
+      --amber-soft: #fef3c7;
+      --danger: #b91c1c;        /* Error Red */
+      --danger-soft: #fee2e2;
+      --purple: #6d28d9;
+      --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-outer);
+      color: var(--ink-main);
+      font-family: var(--font-sans);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 16:9 Centered Slide Stage */
+    .deck-viewport {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+    }
+
+    .slide-deck {
+      position: relative;
+      width: min(100%, calc((100vh - 24px) * 16 / 9));
+      height: min(100%, calc((100vw - 24px) * 9 / 16));
+      aspect-ratio: 16 / 9;
+      background: var(--bg-slide);
+      border-radius: 10px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      position: absolute;
+      top: 0; left: 0;
+      height: 3.5px;
+      background: linear-gradient(90deg, var(--primary), var(--teal));
+      transition: width 0.25s ease;
+      z-index: 40;
+    }
+
+    .slide {
+      position: absolute;
+      inset: 0;
+      padding: 26px 38px 44px;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-slide);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.22s ease;
+      overflow: hidden;
+    }
+
+    .slide.active {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
+
+    /* Header & Takeaway */
+    .slide-header {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 14px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-soft);
+      flex-shrink: 0;
+    }
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .eyebrow {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--primary);
+      background: var(--primary-soft);
+      padding: 3px 9px;
+      border-radius: 999px;
+      display: inline-block;
+    }
+
+    .eyebrow.teal { color: var(--teal); background: var(--teal-soft); }
+    .eyebrow.amber { color: var(--amber); background: var(--amber-soft); }
+
+    h2.slide-h {
+      font-size: clamp(19px, 2.05vw, 26px);
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      color: var(--ink-main);
+      line-height: 1.2;
+    }
+
+    .takeaway {
+      font-size: clamp(12px, 1.05vw, 13.5px);
+      color: var(--ink-muted);
+      background: var(--bg-subtle);
+      border-left: 3.5px solid var(--teal);
+      padding: 6px 11px;
+      border-radius: 0 6px 6px 0;
+      line-height: 1.38;
+    }
+    .takeaway strong { color: var(--ink-main); }
+
+    /* Body Containers */
+    .slide-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow: hidden;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+      flex: 1;
+      min-height: 0;
+    }
+    .grid-2-wide-left { grid-template-columns: 1.22fr 0.78fr; }
+    .grid-2-wide-right { grid-template-columns: 0.82fr 1.18fr; }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+    }
+
+    /* Cards & Panels */
+    .card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 13px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+    .card.white { background: #ffffff; border-color: var(--border); }
+    .card.accent-blue { border-top: 3px solid var(--primary); }
+    .card.accent-teal { border-top: 3px solid var(--teal); }
+    .card.accent-amber { border-top: 3px solid var(--amber); }
+    .card.accent-danger { border-top: 3px solid var(--danger); }
+
+    .card-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink-main);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* KPI Hero Cards */
+    .kpi-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-soft);
+      border-top: 3px solid var(--primary);
+      border-radius: 8px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .kpi-card.teal { border-top-color: var(--teal); }
+    .kpi-card.amber { border-top-color: var(--amber); }
+    .kpi-card.danger { border-top-color: var(--danger); }
+    .kpi-num {
+      font-size: clamp(22px, 2.3vw, 30px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--ink-main);
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-label { font-size: 12.5px; font-weight: 700; color: var(--ink-main); }
+    .kpi-sub { font-size: 11.5px; color: var(--ink-muted); line-height: 1.35; }
+
+    /* Lists & Typography */
+    ul.clean {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: clamp(11.5px, 1vw, 13px);
+      line-height: 1.42;
+      color: var(--ink-muted);
+    }
+    ul.clean li {
+      position: relative;
+      padding-left: 14px;
+    }
+    ul.clean li::before {
+      content: "";
+      position: absolute;
+      left: 0; top: 7px;
+      width: 5px; height: 5px;
+      border-radius: 50%;
+      background: var(--primary);
+    }
+    ul.clean strong { color: var(--ink-main); }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      background: #e2e8f0;
+      color: #0f172a;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    /* Academic Booktabs-style Tables */
+    table.acad {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: clamp(10.5px, 0.92vw, 12px);
+      font-variant-numeric: tabular-nums;
+    }
+    table.acad thead th {
+      text-align: left;
+      font-weight: 700;
+      color: var(--ink-main);
+      padding: 6px 8px;
+      border-top: 2px solid var(--ink-main);
+      border-bottom: 1.5px solid var(--ink-main);
+      background: var(--bg-subtle);
+      white-space: nowrap;
+    }
+    table.acad thead th.num, table.acad tbody td.num { text-align: right; }
+    table.acad tbody td {
+      padding: 5px 8px;
+      border-bottom: 1px solid var(--border-soft);
+      color: var(--ink-muted);
+      vertical-align: middle;
+    }
+    table.acad tbody tr:last-child td {
+      border-bottom: 2px solid var(--ink-main);
+    }
+    table.acad tbody tr.highlight td {
+      background: #f0fdf4;
+      color: var(--ink-main);
+      font-weight: 600;
+    }
+    table.acad tbody tr.pending-row td {
+      background: #fffbeb;
+    }
+    .best { font-weight: 800; color: var(--teal); }
+    .second { text-decoration: underline; text-underline-offset: 2px; font-weight: 600; color: var(--primary); }
+
+    /* Placeholder Badges & Slots */
+    .slot-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px dashed #d97706;
+      background: #fffbeb;
+      color: #92400e;
+      white-space: nowrap;
+    }
+    .status-pill {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+    .pill-done { background: #dcfce7; color: #166534; }
+    .pill-todo { background: #fef3c7; color: #92400e; }
+    .pill-info { background: #e0f2fe; color: #075985; }
+
+    /* Chart Container */
+    .chart-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 150px;
+      width: 100%;
+    }
+    .chart-wrap canvas { width: 100% !important; height: 100% !important; }
+
+    /* Title Slide */
+    .slide-cover {
+      justify-content: center;
+      padding: 44px 56px;
+      background: linear-gradient(160deg, #ffffff 62%, #f0f9ff 100%);
+    }
+    .cover-kicker {
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--primary);
+      margin-bottom: 12px;
+    }
+    .cover-title {
+      font-size: clamp(28px, 3.2vw, 42px);
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      color: var(--ink-main);
+      max-width: 92%;
+      margin-bottom: 14px;
+    }
+    .cover-sub {
+      font-size: clamp(14px, 1.3vw, 17px);
+      color: var(--ink-muted);
+      line-height: 1.45;
+      max-width: 82%;
+      margin-bottom: 24px;
+    }
+    .cover-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+    .cover-pill {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-main);
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+    }
+    .cover-pill span { color: var(--primary); font-weight: 800; }
+    .cover-team {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 240px));
+      gap: 14px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border-soft);
+    }
+    .team-chip {
+      background: #ffffff;
+      border: 1px solid var(--border-soft);
+      border-left: 3px solid var(--primary);
+      border-radius: 6px;
+      padding: 9px 12px;
+    }
+    .team-chip .name { font-size: 13.5px; font-weight: 700; color: var(--ink-main); }
+    .team-chip .meta { font-size: 11.5px; color: var(--ink-soft); margin-top: 2px; }
+
+    /* Real Photo Cards */
+    .photo-grid-2x2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 10px;
+      min-height: 0;
+      flex: 1;
+    }
+    .photo-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+      overflow: hidden;
+      cursor: zoom-in;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .photo-card:hover {
+      border-color: var(--primary);
+      box-shadow: 0 4px 12px rgba(3, 105, 161, 0.12);
+    }
+    .photo-card img {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      min-height: 0;
+      object-fit: contain;
+      border-radius: 4px;
+    }
+
+    /* 6 Fixed Images Gallery */
+    .fixed-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      grid-template-rows: repeat(2, 1fr);
+      gap: 10px;
+      flex: 1;
+      min-height: 0;
+    }
+    .fixed-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-height: 0;
+      overflow: hidden;
+      cursor: zoom-in;
+      transition: transform 0.14s, border-color 0.14s;
+    }
+    .fixed-card:hover { border-color: var(--primary); transform: translateY(-1px); }
+    .fixed-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-main);
+    }
+    .fixed-card-head span.sub { font-weight: 600; color: var(--teal); font-size: 10.5px; }
+    .fixed-card img {
+      width: 100%;
+      flex: 1;
+      min-height: 0;
+      object-fit: contain;
+      background: #f8fafc;
+      border-radius: 4px;
+    }
+
+    /* Inline Tab Switcher (Slide 12) */
+    .tab-bar { display: flex; gap: 8px; align-items: center; }
+    .tab-btn {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #ffffff;
+      color: var(--ink-muted);
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--primary);
+      color: #ffffff;
+      border-color: var(--primary);
+    }
+    .tab-panel { display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; }
+    .tab-panel.active { display: flex; }
+
+    /* Formula & Diagram Styling */
+    .formula-box {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-soft);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-main);
+      line-height: 1.45;
+    }
+
+    /* Footer & Controls */
+    .slide-footer {
+      position: absolute;
+      left: 38px; right: 200px; bottom: 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10.5px;
+      color: var(--ink-soft);
+      pointer-events: none;
+    }
+    .print-page-num { display: none; }
+
+    .nav-controls {
+      position: absolute;
+      right: 16px; bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 8px;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+      z-index: 50;
+    }
+    .nav-btn {
+      border: none;
+      background: transparent;
+      color: var(--ink-main);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .nav-btn:hover { background: var(--bg-tint); color: var(--primary); }
+    .slide-counter {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+      min-width: 42px;
+      text-align: center;
+    }
+
+    /* Grid Overview & Image Lightbox Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.8);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 200;
+      padding: 28px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      background: #ffffff;
+      border-radius: 10px;
+      max-width: 1120px;
+      max-height: 90vh;
+      width: 100%;
+      padding: 18px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow: auto;
+    }
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border-soft);
+      padding-bottom: 8px;
+    }
+    .modal-close {
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .overview-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .overview-item {
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 10px;
+      cursor: pointer;
+      background: var(--bg-subtle);
+      text-align: left;
+    }
+    .overview-item:hover, .overview-item.current {
+      border-color: var(--primary);
+      background: #f0f9ff;
+    }
+    .overview-item .num { font-size: 11px; font-weight: 800; color: var(--primary); }
+    .overview-item .ttl { font-size: 12.5px; font-weight: 700; color: var(--ink-main); margin-top: 2px; }
+    #lightboxImg { max-width: 100%; max-height: 75vh; object-fit: contain; margin: auto; border-radius: 6px; }
+
+    /* Note box */
+    .note-strip {
+      font-size: 11px;
+      color: var(--ink-muted);
+      background: #f8fafc;
+      border: 1px solid var(--border-soft);
+      border-radius: 6px;
+      padding: 6px 10px;
+      line-height: 1.35;
+      flex-shrink: 0;
+    }
+    .note-strip strong { color: var(--ink-main); }
+
+    @media print {
+      @page { size: 1280px 720px; margin: 0; }
+      html, body { background: #ffffff; overflow: visible; height: auto; }
+      .deck-viewport { display: block; padding: 0; height: auto; width: auto; }
+      .slide-deck { width: 1280px; height: auto; box-shadow: none; border-radius: 0; overflow: visible; }
+      .slide {
+        position: relative !important;
+        width: 1280px; height: 720px;
+        opacity: 1 !important; visibility: visible !important;
+        page-break-after: always; break-after: page;
+        -webkit-print-color-adjust: exact; print-color-adjust: exact;
+      }
+      .nav-controls, .progress-bar, .modal-backdrop { display: none !important; }
+      .slide-footer { right: 38px; }
+      .print-page-num { display: inline; }
+    }
+  </style>
+</head>
+<body>
+<div class="deck-viewport">
+  <div class="slide-deck" id="slideDeck">
+    <div class="progress-bar" id="progressBar"></div>
+
+    <!-- ==================== SLIDE 1: COVER ==================== -->
+    <section class="slide slide-cover active" data-title="Trang bìa">
+      <div class="cover-kicker">AIT3001 · Học sâu (Deep Learning) · Nhóm 6</div>
+      <h1 class="cover-title">Phát hiện biển báo giao thông Việt Nam từ ảnh camera hành trình</h1>
+      <p class="cover-sub">
+        Nghiên cứu đối sánh có kiểm soát giữa họ mô hình 1-stage (<strong>YOLOv8</strong>) và 2-stage (<strong>Faster R-CNN ResNet50-FPN v2</strong>) trên bộ dữ liệu ZA Traffic 2020, tập trung vào bài toán biển báo nhỏ, làm sạch nhãn (Data-Centric AI) và triển khai suy luận video thời gian thực.
+      </p>
+      <div class="cover-pills">
+        <div class="cover-pill"><span>4,500</span> ảnh train (1622×626 px)</div>
+        <div class="cover-pill"><span>7</span> nhóm biển báo Việt Nam</div>
+        <div class="cover-pill"><span>77.7%</span> biển nhỏ &lt; 1,024 px²</div>
+        <div class="cover-pill"><span>38</span> tuyến đường (Street-Grouped Split)</div>
+      </div>
+      <div class="cover-team">
+        <div class="team-chip">
+          <div class="name">Phan Anh Đức</div>
+          <div class="meta">MSV: 24022297 · YOLOv8, Pipeline &amp; Video Demo</div>
+        </div>
+        <div class="team-chip">
+          <div class="name">Đỗ Hoàng Minh</div>
+          <div class="meta">MSV: [Bổ sung] · Faster R-CNN, Tiling &amp; Slides</div>
+        </div>
+        <div class="team-chip">
+          <div class="name">Nguyễn Tiến Ngọc Khánh</div>
+          <div class="meta">MSV: [Bổ sung] · EDA, Làm sạch nhãn &amp; Ablation</div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>ZA Traffic 2020 · Topic 1</span><span></span>
+      </div>
+    </section>
+
+    <!-- ==================== SLIDE 2: PROBLEM & CHALLENGES ==================== -->
+    <section class="slide" data-title="Bài toán & Thách thức">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Đặt vấn đề &amp; Bốn thách thức cốt lõi</h2>
+          <span class="eyebrow">01 · Giới thiệu bài toán</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Ảnh camera hành trình góc rộng (<code>1622×626</code>) khiến phần lớn biển báo có kích thước cực nhỏ, đi kèm mất cân bằng lớp, nhiễu nhãn gốc và nguy cơ rò rỉ dữ liệu theo tuyến đường.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-4">
+          <div class="kpi-card">
+            <div class="kpi-num">77.7%</div>
+            <div class="kpi-label">Biển báo nhỏ (&lt; 1,024 px²)</div>
+            <div class="kpi-sub">7,052 / 9,080 box có diện tích dưới 32×32 px; trung vị chỉ <strong>272 px²</strong> (~16.5×16.5 px).</div>
+          </div>
+          <div class="kpi-card teal">
+            <div class="kpi-num">4.76×</div>
+            <div class="kpi-label">Mất cân bằng 7 lớp</div>
+            <div class="kpi-sub">Lớp <em>Nguy hiểm</em> có 2,329 box (25.6%), trong khi <em>Cấm rẽ</em> chỉ có 489 box (5.4%).</div>
+          </div>
+          <div class="kpi-card amber">
+            <div class="kpi-num">1,920</div>
+            <div class="kpi-label">Box trùng/nhiễu đã lọc</div>
+            <div class="kpi-sub">Từ 11,000 dòng thô → 10,830 (bỏ trùng khít) → 9,080 (gộp trùng cùng lớp IoU≥0.5).</div>
+          </div>
+          <div class="kpi-card danger">
+            <div class="kpi-num">38</div>
+            <div class="kpi-label">Tuyến đường liên tiếp</div>
+            <div class="kpi-sub">Nhiều frame kề nhau trên cùng <code>street_id</code> → chia ngẫu nhiên gây data leakage nghiêm trọng.</div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card white">
+            <div class="card-title">Phạm vi &amp; Mục tiêu đề tài (Topic 1)</div>
+            <ul class="clean">
+              <li><strong>Đầu vào:</strong> Ảnh đường phố Việt Nam từ <strong>Zalo AI Challenge 2020</strong> (4,500 ảnh có nhãn, 586 ảnh <code>traffic_public_test</code> không nhãn).</li>
+              <li><strong>Đầu ra:</strong> Tọa độ hộp bao <code>[x, y, w, h]</code> và phân loại <strong>7 nhóm biển báo</strong>: <em>Cấm ngược chiều, Cấm dừng và đỗ, Cấm rẽ, Giới hạn tốc độ, Cấm còn lại, Nguy hiểm, Hiệu lệnh</em>.</li>
+              <li><strong>Yêu cầu bắt buộc:</strong> Đối chứng <strong>YOLOv8</strong> (1-stage) và <strong>Faster R-CNN</strong> (2-stage) theo <strong>mAP@0.5</strong>, <strong>mAP@0.5:0.95</strong> và phân tích riêng nhóm biển báo nhỏ.</li>
+            </ul>
+          </div>
+          <div class="card white">
+            <div class="card-title">Tại sao các cấu hình mặc định (640 px) gặp khó?</div>
+            <ul class="clean">
+              <li><strong>Mất thông tin do thu nhỏ:</strong> Thu ảnh <code>1622×626</code> về <code>640</code> (tỉ lệ ~2.53×) biến biển <code>12×12 px</code> thành <code>~4.7×4.7 px</code> — nhỏ hơn stride <code>P3 = 8</code> của detector.</li>
+              <li><strong>Rủi ro từ augmentation thông thường:</strong> Lật ngang (<code>HorizontalFlip</code>) làm đảo chiều biển <em>Cấm rẽ trái/phải</em> hoặc làm ngược chữ số tốc độ.</li>
+              <li><strong>Hướng tiếp cận của nhóm:</strong> Kết hợp <strong>Data-Centric AI</strong> (làm sạch 2 tầng + chia theo <code>street_id</code>), tăng phân giải/tiling và tối ưu demo video OpenVINO.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: overleaf/summary.md &amp; annotation.csv</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 3: EDA PART 1 ==================== -->
+    <section class="slide" data-title="EDA: Phân bố lớp & Kích thước">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Phân tích dữ liệu (EDA): Phân bố lớp &amp; Kích thước hộp bao</h2>
+          <span class="eyebrow">02 · Khám phá dữ liệu</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Sau lọc trùng cùng lớp (9,080 box / 4,500 ảnh), hơn 77% đối tượng thuộc nhóm <strong>Small (&lt; 1,024 px²)</strong>; lớp <em>Cấm ngược chiều</em> có tới 90.6% là biển nhỏ.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2 grid-2-wide-left">
+          <div class="card white">
+            <div class="card-title">
+              <span>Phân bố số lượng bbox theo lớp và nhóm kích thước COCO</span>
+              <span class="status-pill pill-info">9,080 box (clean IoU≥0.5)</span>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="edaClassSizeChart"></canvas>
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+            <div class="card white" style="flex:1;">
+              <div class="card-title">Phân vị diện tích hộp bao (px²)</div>
+              <table class="acad">
+                <thead><tr><th>Phân vị</th><th class="num">Diện tích (px²)</th><th class="num">Cạnh tương đương</th></tr></thead>
+                <tbody>
+                  <tr><td>0% (Min)</td><td class="num">4.00</td><td class="num">~2 × 2 px</td></tr>
+                  <tr><td>5%</td><td class="num">30.00</td><td class="num">~5.5 × 5.5 px</td></tr>
+                  <tr><td>25% (Q1)</td><td class="num">99.00</td><td class="num">~10 × 10 px</td></tr>
+                  <tr class="highlight"><td>50% (Trung vị)</td><td class="num">272.00</td><td class="num">~16.5 × 16.5 px</td></tr>
+                  <tr><td>75% (Q3)</td><td class="num">891.00</td><td class="num">~30 × 30 px</td></tr>
+                  <tr><td>90%</td><td class="num">2,597.30</td><td class="num">~51 × 51 px</td></tr>
+                  <tr><td>95%</td><td class="num">4,864.00</td><td class="num">~70 × 70 px</td></tr>
+                  <tr><td>100% (Max)</td><td class="num">54,526.00</td><td class="num">~234 × 234 px</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="card" style="padding:10px 13px;">
+              <div class="card-title">Mật độ &amp; Tỉ lệ cỡ COCO (trên ảnh gốc)</div>
+              <ul class="clean" style="gap:4px;">
+                <li><strong>Small (&lt; 1,024 px²):</strong> 7,052 box (<strong>77.7%</strong>) trên 3,607 ảnh.</li>
+                <li><strong>Medium (1,024–9,216 px²):</strong> 1,841 box (<strong>20.3%</strong>) trên 1,393 ảnh.</li>
+                <li><strong>Large (≥ 9,216 px²):</strong> 187 box (<strong>2.1%</strong>) trên 176 ảnh.</li>
+                <li><strong>Số biển/ảnh:</strong> 1–17 box (TB 2.02, trung vị 2; 2,235 ảnh có 1 biển).</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: overleaf/summary.md (data/za_traffic_clean_iou050)</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 4: EDA PART 2 - DATA ERRORS & CLEANING ==================== -->
+    <section class="slide" data-title="Lỗi dữ liệu & Làm sạch nhãn">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Các lỗi nhãn trong dữ liệu &amp; Quy trình làm sạch 2 tầng</h2>
+          <span class="eyebrow amber">03 · Data-Centric AI</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Bộ dữ liệu gốc chứa bản sao trùng, box chồng lấn cùng lớp và xung đột 2 nhãn trên cùng 1 biển; làm sạch 2 tầng loại bỏ 1,920 box nhiễu và giải quyết 36 box tranh chấp.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2 grid-2-wide-right">
+          <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+            <div class="card white">
+              <div class="card-title">Pipeline làm sạch nhãn (không sửa CSV gốc)</div>
+              <table class="acad">
+                <thead><tr><th>Giai đoạn</th><th class="num">Số box</th><th>Xử lý áp dụng</th></tr></thead>
+                <tbody>
+                  <tr><td>Dữ liệu thô</td><td class="num">11,000</td><td>4,500 ảnh, 38 tuyến đường</td></tr>
+                  <tr><td>Tầng 0 (Exact dedup)</td><td class="num">10,830</td><td>Xóa 170 bản sao trùng khít (img+class+bbox)</td></tr>
+                  <tr class="highlight"><td>Tầng 1 (IoU ≥ 0.50)</td><td class="num">9,080</td><td>Complete-link cùng lớp → giữ medoid (-1,750)</td></tr>
+                  <tr><td>Tầng 2 (Duyệt tay)</td><td class="num">36 box</td><td><code>decisions.csv</code>: <strong>19 keep</strong>, <strong>17 delete</strong></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="card" style="flex:1; padding:10px 13px; gap:5px;">
+              <div class="card-title"><span>Phát hiện từ kiểm tra chồng lấn (<code>summary.md</code>)</span></div>
+              <ul class="clean" style="gap:4px; font-size:12px; line-height:1.35;">
+                <li><strong>Chồng lấn khác lớp (IoU ≥ 0.50):</strong> 16 cặp / 13 ảnh (14 cặp IoU ≥ 0.75; điển hình <code>9738.png</code> IoU = 1.000 giữa <em>Cấm rẽ</em> và <em>Cấm còn lại</em>).</li>
+                <li><strong>Chồng lấn cùng lớp sót lại:</strong> 2 cặp sau gộp medoid (<code>9299.png</code> IoU=0.750; <code>10209.png</code> IoU=0.552).</li>
+                <li><strong>Ứng viên Low-IoU:</strong> 14 cặp / 12 ảnh (1 cặp lồng nhau <code>IoS ≥ 0.8</code> ở <code>10342.png</code> — xác nhận 2 biển thật nên giữ cả 2).</li>
+                <li><strong>Truy vết phiên bản:</strong> Lưu <code>effective_annotations.csv</code> + SHA-256 vào W&amp;B để train/eval khớp chính xác phiên bản nhãn.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="card white">
+            <div class="card-title">
+              <span>Minh họa thực tế từ bộ ZA Traffic 2020 (Click để phóng to)</span>
+              <span class="status-pill pill-done">Ảnh thật</span>
+            </div>
+            <div class="photo-grid-2x2">
+              <div class="photo-card" onclick="openLightbox('assets/err_cross_class_9738.png', '9738.png — Trùng tọa độ khác lớp (IoU = 1.000): giữ Cấm rẽ #7370, xóa Cấm còn lại #9103')">
+                <img src="assets/err_cross_class_9738.png" alt="9738 cross-class IoU 1.0" />
+              </div>
+              <div class="photo-card" onclick="openLightbox('assets/err_cross_class_10040.png', '10040.png — Chồng lấn khác lớp (IoU = 0.972): giữ Cấm còn lại #7605, xóa Hiệu lệnh #9314')">
+                <img src="assets/err_cross_class_10040.png" alt="10040 cross-class IoU 0.972" />
+              </div>
+              <div class="photo-card" onclick="openLightbox('assets/err_same_class_9299.png', '9299.png — Hai box cùng lớp Nguy hiểm lệch nhẹ (IoU = 0.750)')">
+                <img src="assets/err_same_class_9299.png" alt="9299 same-class IoU 0.750" />
+              </div>
+              <div class="photo-card" onclick="openLightbox('assets/err_nested_10342.png', '10342.png — Box lồng nhau IoS = 0.875: biển nhỏ Cấm dừng/đỗ nằm trước biển Hiệu lệnh → quyết định keep cả 2')">
+                <img src="assets/err_nested_10342.png" alt="10342 nested IoS 0.875" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: overleaf/summary.md &amp; annotation_patches/cross_class_v1/decisions.csv</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 5: STREET-GROUPED 3-WAY SPLIT ==================== -->
+    <section class="slide" data-title="Chia tập theo tuyến đường">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Chiến lược chia tập Street-Grouped Split (Train / Val / Test)</h2>
+          <span class="eyebrow teal">04 · Kiểm soát rò rỉ dữ liệu</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Gom nhóm theo <code>street_id</code> chặn data leakage giữa các frame cùng tuyến đường; manifest 3 phần mới tách đôi tập val gốc (887 → 486 val / 401 test) mà không làm đổi tập train.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+            <div class="card white">
+              <div class="card-title"><span>Thống kê phân chia <code>splits/train_val_test_v1.json</code></span></div>
+              <table class="acad">
+                <thead>
+                  <tr><th>Tập dữ liệu</th><th class="num">Số tuyến đường</th><th class="num">Số ảnh</th><th class="num">Bbox gốc (exact)</th><th>Vai trò</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><strong>Train</strong></td><td class="num">27</td><td class="num">3,613 (80.3%)</td><td class="num">8,633</td><td>Huấn luyện (giữ nguyên)</td></tr>
+                  <tr><td><strong>Validation</strong></td><td class="num">5</td><td class="num">486 (10.8%)</td><td class="num">1,153</td><td>Early stop, chọn model, <code>tune.py</code></td></tr>
+                  <tr class="highlight"><td><strong>Test (mới tách)</strong></td><td class="num">6</td><td class="num">401 (8.9%)</td><td class="num">1,044</td><td>Đánh giá cuối cùng (khóa tham số)</td></tr>
+                  <tr><td>Public Test</td><td class="num">—</td><td class="num">586</td><td class="num">Không nhãn</td><td>Suy luận ảnh tĩnh (<code>predict.py</code>)</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="card" style="flex:1; padding:10px 13px; gap:5px;">
+              <div class="card-title">Cơ chế đảm bảo công bằng &amp; Lưu ý khoa học</div>
+              <ul class="clean" style="gap:4px; font-size:11.5px; line-height:1.34;">
+                <li><strong>Thuật toán chia:</strong> Local search (1,000 restarts, <code>seed=42</code>) tối ưu tỉ lệ ảnh &amp; cân bằng 7 lớp, ràng buộc mỗi <code>street_id</code> chỉ thuộc 1 tập.</li>
+                <li><strong>Tách từ val gốc (887 ảnh):</strong> Giữ nguyên 3,613 ảnh train (<code>same_train_pool</code>) nên checkpoint W&amp;B cũ chấm lại <code>val</code>/<code>test</code> mới không cần train lại.</li>
+                <li><strong>Tính hồi cứu:</strong> Checkpoint cũ đã chọn epoch trên 887 ảnh val nên điểm trên 401 ảnh test mang tính <em>retrospective</em>; model train mới sẽ độc lập hoàn toàn.</li>
+                <li><strong>Lưu ý học thuật:</strong> Chia tập cân bằng không thay thế cân bằng lớp khi train (<code>cls_pw</code> là cơ chế riêng).</li>
+              </ul>
+            </div>
+          </div>
+          <div class="card white">
+            <div class="card-title">
+              <span>Tỉ lệ phân bố 7 lớp trên Train / Val / Test (%)</span>
+              <span class="status-pill pill-info">10,830 box (exact)</span>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="splitBalanceChart"></canvas>
+            </div>
+            <div class="note-strip">
+              Lưu ý: Tập <em>Val</em> (5 tuyến đường) và <em>Test</em> (6 tuyến đường) giữ nguyên trọn vẹn từng con đường nên một số lớp như <em>Nguy hiểm</em> (421 vs 187) và <em>Cấm còn lại</em> (96 vs 265) dao động tự nhiên theo đặc thù tuyến đường.
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: splits/train_val_test_v1.json &amp; src/splits.py</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 6: METHOD 1 - YOLOV8 ==================== -->
+    <section class="slide" data-title="Phương pháp: YOLOv8">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Phương pháp 1: Mô hình một giai đoạn YOLOv8</h2>
+          <span class="eyebrow">05 · Kiến trúc 1-Stage</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> YOLOv8 (<code>n/s/m/l</code>) dự đoán trực tiếp lớp và phân phối khoảng cách 4 cạnh theo cơ chế <em>anchor-free</em> tại 3 mức đặc trưng đa tỉ lệ (<code>P3, P4, P5</code>), cho tốc độ suy luận cao.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2 grid-2-wide-left">
+          <div class="card white" style="justify-content:space-between;">
+            <div class="card-title">Sơ đồ luồng kiến trúc YOLOv8 (Ultralytics)</div>
+            <svg viewBox="0 0 640 315" style="width:100%; height:auto; max-height:295px;">
+              <defs>
+                <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#0369a1"/>
+                </marker>
+              </defs>
+              <!-- Input -->
+              <rect x="20" y="105" width="95" height="90" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+              <text x="67" y="142" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">Ảnh đầu vào</text>
+              <text x="67" y="160" text-anchor="middle" font-size="11" fill="#475569">H × W × 3</text>
+              <text x="67" y="176" text-anchor="middle" font-size="10" fill="#0369a1">(640 / 960 / 1280)</text>
+
+              <!-- Backbone -->
+              <rect x="140" y="55" width="145" height="190" rx="8" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.5"/>
+              <text x="212" y="80" text-anchor="middle" font-size="13" font-weight="700" fill="#0369a1">Backbone</text>
+              <text x="212" y="102" text-anchor="middle" font-size="11" fill="#0f172a">Conv + khối C2f</text>
+              <text x="212" y="122" text-anchor="middle" font-size="11" fill="#0f172a">+ SPPF cuối mạng</text>
+              <rect x="158" y="140" width="108" height="24" rx="4" fill="#ffffff" stroke="#7dd3fc"/>
+              <text x="212" y="156" text-anchor="middle" font-size="10.5" fill="#0f172a">P3: stride 8 (1/8)</text>
+              <rect x="158" y="170" width="108" height="24" rx="4" fill="#ffffff" stroke="#7dd3fc"/>
+              <text x="212" y="186" text-anchor="middle" font-size="10.5" fill="#0f172a">P4: stride 16 (1/16)</text>
+              <rect x="158" y="200" width="108" height="24" rx="4" fill="#ffffff" stroke="#7dd3fc"/>
+              <text x="212" y="216" text-anchor="middle" font-size="10.5" fill="#0f172a">P5: stride 32 (1/32)</text>
+
+              <!-- Neck -->
+              <rect x="310" y="55" width="140" height="190" rx="8" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.5"/>
+              <text x="380" y="80" text-anchor="middle" font-size="13" font-weight="700" fill="#0f766e">Neck (PAN-FPN)</text>
+              <text x="380" y="104" text-anchor="middle" font-size="11" fill="#0f172a">Hợp nhất hai chiều</text>
+              <text x="380" y="124" text-anchor="middle" font-size="11" fill="#0f172a">Top-Down (Upsample)</text>
+              <text x="380" y="142" text-anchor="middle" font-size="11" fill="#0f172a">+ Bottom-Up (Conv)</text>
+              <text x="380" y="168" text-anchor="middle" font-size="10.5" fill="#0f766e" font-weight="600">Giữ chi tiết không gian</text>
+              <text x="380" y="184" text-anchor="middle" font-size="10.5" fill="#0f766e" font-weight="600">cho biển nhỏ ở P3</text>
+              <text x="380" y="214" text-anchor="middle" font-size="10.5" fill="#475569">C2f + Concat đa tỉ lệ</text>
+
+              <!-- Head -->
+              <rect x="475" y="55" width="145" height="190" rx="8" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+              <text x="547" y="80" text-anchor="middle" font-size="13" font-weight="700" fill="#b45309">Decoupled Head</text>
+              <text x="547" y="102" text-anchor="middle" font-size="11" fill="#0f172a">Anchor-Free tại P3..P5</text>
+              <rect x="488" y="118" width="119" height="44" rx="5" fill="#ffffff" stroke="#fcd34d"/>
+              <text x="547" y="136" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">Nhánh phân loại</text>
+              <text x="547" y="152" text-anchor="middle" font-size="10" fill="#475569">7 điểm lớp (BCE)</text>
+              <rect x="488" y="170" width="119" height="44" rx="5" fill="#ffffff" stroke="#fcd34d"/>
+              <text x="547" y="188" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">Nhánh hồi quy box</text>
+              <text x="547" y="204" text-anchor="middle" font-size="10" fill="#475569">4 cạnh (CIoU + DFL)</text>
+              <text x="547" y="232" text-anchor="middle" font-size="10" fill="#92400e">Lọc conf → NMS</text>
+
+              <line x1="115" y1="150" x2="137" y2="150" stroke="#0369a1" stroke-width="2" marker-end="url(#arr)"/>
+              <line x1="285" y1="150" x2="307" y2="150" stroke="#0369a1" stroke-width="2" marker-end="url(#arr)"/>
+              <line x1="450" y1="150" x2="472" y2="150" stroke="#0369a1" stroke-width="2" marker-end="url(#arr)"/>
+            </svg>
+            <div class="note-strip">
+              <strong>Các biến thể sử dụng:</strong> <code>YOLOv8n</code> (3.1M), <code>YOLOv8s</code> (11.1M), <code>YOLOv8m</code> (25.9M), <code>YOLOv8l</code> (43.6M).
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+            <div class="card white">
+              <div class="card-title"><span>Hàm mất mát &amp; Gán nhãn (từ <code>main.tex</code>)</span></div>
+              <div class="formula-box">
+                L = λ_cls · L_cls + λ_box · L_box + λ_dfl · L_dfl
+              </div>
+              <ul class="clean" style="gap:5px; margin-top:4px;">
+                <li><strong>Task-Aligned Assigner:</strong> Ghép nhãn dựa trên tích hợp điểm phân loại và độ khớp định vị để tạo soft target <code>q_ic ∈ [0, 1]</code> (không dùng loss objectness riêng).</li>
+                <li><strong>L_cls (BCE):</strong> Chuẩn hóa theo tổng trọng số mục tiêu dương <code>S</code>.</li>
+                <li><strong>L_box (CIoU):</strong> Tối ưu IoU, khoảng cách tâm và tỉ lệ cạnh.</li>
+                <li><strong>L_dfl (Distribution Focal Loss):</strong> Học phân phối rời rạc của khoảng cách 4 cạnh để giải mã hộp bao mượt hơn.</li>
+              </ul>
+            </div>
+            <div class="card" style="flex:1;">
+              <div class="card-title">Phân định mã nguồn: Kế thừa vs Nhóm phát triển</div>
+              <ul class="clean" style="gap:5px;">
+                <li><strong>Thư viện kế thừa:</strong> Kiến trúc mạng, hàm loss và bộ huấn luyện của <code>Ultralytics</code> (trọng số khởi tạo COCO).</li>
+                <li><strong>Nhóm tự cài đặt:</strong> Pipeline dữ liệu + làm sạch 2 tầng (<code>src/data.py</code>, <code>annotation_*.py</code>), cấu hình Hydra tắt lật ngang, tùy chọn trọng số lớp <code>cls_pw</code> (mặc định 0.0), bộ khung đánh giá/tune/chẩn đoán (<code>evaluation.py</code>, <code>small_evaluation.py</code>, <code>diagnostics.py</code>) và video demo OpenVINO.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: overleaf/main.tex (§3.1) &amp; configs/model/yolov8*.yaml</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 7: METHOD 2 - FASTER R-CNN ==================== -->
+    <section class="slide" data-title="Phương pháp: Faster R-CNN">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Phương pháp 2: Faster R-CNN ResNet50-FPN v2 &amp; Tối ưu biển nhỏ</h2>
+          <span class="eyebrow teal">06 · Kiến trúc 2-Stage (Minh)</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Kiến trúc 2 giai đoạn (RPN + RoIAlign) kết hợp <strong>Letterbox căn giữa</strong>, <strong>HSV-only</strong>, thử nghiệm <strong>Anchor nhỏ (16..256)</strong> và <strong>Tiling 640 (overlap 20%)</strong> để giữ nguyên chi tiết biển nhỏ.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card white" style="justify-content:space-between;">
+            <div class="card-title"><span>Kiến trúc 2 giai đoạn (Torchvision <code>fasterrcnn_resnet50_fpn_v2</code>)</span></div>
+            <svg viewBox="0 0 560 250" style="width:100%; height:auto; max-height:230px;">
+              <defs>
+                <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+                </marker>
+              </defs>
+              <rect x="10" y="75" width="115" height="95" rx="7" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+              <text x="67" y="106" text-anchor="middle" font-size="11.5" font-weight="700" fill="#0f172a">Backbone + FPN</text>
+              <text x="67" y="124" text-anchor="middle" font-size="10.5" fill="#475569">ResNet-50 (COCO_V1)</text>
+              <text x="67" y="142" text-anchor="middle" font-size="10.5" fill="#0f766e">5 mức P2 → P6</text>
+              <text x="67" y="158" text-anchor="middle" font-size="9.5" fill="#64748b">P2 giữ phân giải cao</text>
+
+              <rect x="150" y="24" width="175" height="90" rx="7" fill="#e0f2fe" stroke="#0369a1" stroke-width="1.5"/>
+              <text x="237" y="47" text-anchor="middle" font-size="12" font-weight="700" fill="#0369a1">Stage 1: RPN</text>
+              <text x="237" y="66" text-anchor="middle" font-size="10.5" fill="#0f172a">Anchor mặc định: 32..512</text>
+              <text x="237" y="83" text-anchor="middle" font-size="10.5" fill="#0f172a">Thử nghiệm nhỏ: 16..256</text>
+              <text x="237" y="101" text-anchor="middle" font-size="9.5" fill="#475569">Tỉ lệ (0.5, 1.0, 2.0) · Objectness + Δbox</text>
+
+              <rect x="150" y="138" width="175" height="88" rx="7" fill="#ccfbf1" stroke="#0f766e" stroke-width="1.5"/>
+              <text x="237" y="161" text-anchor="middle" font-size="12" font-weight="700" fill="#0f766e">RoIAlign</text>
+              <text x="237" y="180" text-anchor="middle" font-size="10.5" fill="#0f172a">Nội suy song tuyến tính</text>
+              <text x="237" y="198" text-anchor="middle" font-size="10.5" fill="#0f172a">Không làm tròn tọa độ</text>
+              <text x="237" y="214" text-anchor="middle" font-size="9.5" fill="#0f766e">Bảo toàn đặc trưng biển nhỏ</text>
+
+              <rect x="355" y="75" width="190" height="95" rx="7" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+              <text x="450" y="102" text-anchor="middle" font-size="12" font-weight="700" fill="#b45309">Stage 2: FastRCNNPredictor</text>
+              <text x="450" y="122" text-anchor="middle" font-size="10.5" fill="#0f172a">num_classes = 8</text>
+              <text x="450" y="139" text-anchor="middle" font-size="10" fill="#475569">(0 = nền, 1..7 = 7 lớp biển báo)</text>
+              <text x="450" y="157" text-anchor="middle" font-size="10" fill="#92400e">inverse_bbox_xyxy → ảnh gốc</text>
+
+              <line x1="125" y1="100" x2="147" y2="75" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr2)"/>
+              <line x1="125" y1="145" x2="147" y2="178" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr2)"/>
+              <line x1="237" y1="114" x2="237" y2="135" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr2)"/>
+              <line x1="325" y1="180" x2="352" y2="135" stroke="#0f766e" stroke-width="1.8" marker-end="url(#arr2)"/>
+            </svg>
+            <div class="note-strip">
+              <strong>Huấn luyện (<code>fasterrcnn.yaml</code>):</strong> AdamW (<code>lr=1e-4, wd=1e-4</code>), Warmup tuyến tính 3 epoch + CosineAnnealingLR, bật AMP (<code>autocast + GradScaler</code>).
+            </div>
+          </div>
+          <div class="card white">
+            <div class="card-title"><span>Các module xử lý do nhóm tự phát triển (<code>src/</code>)</span></div>
+            <ul class="clean" style="gap:8px;">
+              <li><strong>Letterbox &amp; Hệ tọa độ gốc (<code>src/preprocess.py</code>):</strong> Co giãn giữ tỉ lệ cạnh dài về <code>imgsz</code> + đệm xám <code>(114, 114, 114)</code> tránh méo hình tròn/tam giác; <code>inverse_bbox_xyxy</code> map ngược dự đoán về pixel gốc <code>1622×626</code> trước khi chấm COCO AP.</li>
+              <li><strong>Augmentation đồng bộ HSV-only (nhánh <code>test</code>):</strong> Chỉ chỉnh Hue/Sat/Val (<code>0.015 / 0.2 / 0.4</code>), <strong>tắt HorizontalFlip &amp; Affine</strong> để giữ nguyên hướng rẽ và chữ số biển báo.</li>
+              <li><strong>Điều chỉnh Anchor <code>(16, 32, 64, 128, 256)</code>:</strong> Hạ anchor tầng P2 từ 32 xuống 16 px với 3 tỉ lệ để tăng khớp IoU cho biển nhỏ mà vẫn tái sử dụng được trọng số RPN head pretrained.</li>
+              <li><strong>Tiling 640 × 640, overlap 20% (<code>src/tiling.py</code>):</strong> Bước trượt <code>stride = 512 px</code> giữ nguyên độ phân giải 1:1. Khi train lọc GT <code>min_visibility ≥ 0.2</code> tránh học box cắt cụt; khi suy luận ghép tọa độ tile và chạy <code>batched_nms</code> toàn ảnh.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: src/fasterrcnn.py, src/preprocess.py, test:src/tiling.py</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 8: EVALUATION & SMALL-SIGN PROTOCOL ==================== -->
+    <section class="slide" data-title="Phương thức đánh giá & Small-Sign">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Quy trình đánh giá, Tune ngưỡng &amp; Bộ chỉ số biển báo nhỏ</h2>
+          <span class="eyebrow">07 · Chuẩn hóa đánh giá</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Tách biệt đánh giá AP toàn cục (<code>conf=0.001</code>) khỏi điểm vận hành P/R/F1 (<code>conf=0.25</code> hoặc tuned trên val), kết hợp đánh giá tích lũy ở 4 ngưỡng diện tích nhỏ <code>&lt;128..&lt;1024 px²</code>.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-3" style="flex:1; min-height:0;">
+          <div class="card white accent-blue">
+            <div class="card-title"><span>1. Đánh giá tổng thể (<code>evaluate.py</code>)</span></div>
+            <ul class="clean">
+              <li><strong>YOLOv8:</strong> Báo cáo tách riêng <strong>Native Ultralytics AP</strong> và <strong>Supplemental COCO AP</strong> (<code>pycocotools</code>) để không trộn cách nội suy P–R.</li>
+              <li><strong>Faster R-CNN:</strong> Dùng <strong>COCO AP</strong> (<code>pycocotools</code>) ở <code>score_threshold = 0.001</code>.</li>
+              <li><strong>Operating P / R / F1:</strong> Tách biệt <code>evaluation.conf = 0.25</code> và <code>match_iou = 0.5</code> khỏi <code>nms_iou = 0.75</code>.</li>
+              <li><strong>Kiểm tra tính nhất quán:</strong> Xác minh SHA-256 của checkpoint, CSV và train pool từ W&amp;B artifact.</li>
+            </ul>
+          </div>
+          <div class="card white accent-teal">
+            <div class="card-title"><span>2. Tune ngưỡng (<code>tune.py</code>)</span></div>
+            <ul class="clean">
+              <li><strong>Chỉ chạy trên <code>val</code>:</strong> Tuyệt đối không dùng tập <code>test</code> để chọn ngưỡng.</li>
+              <li><strong>Bước 1 (NMS IoU):</strong> Giữ <code>conf=0.001</code>, quét <code>nms_iou ∈ [0.40..0.95]</code> → chọn mức tối đa hóa <strong>mAP@0.5:0.95</strong>.</li>
+              <li><strong>Bước 2 (Confidence):</strong> Cố định <code>nms_iou</code> vừa chọn, quét <code>conf ∈ [0.10..0.55]</code> → chọn mức tối đa hóa <strong>micro-F1</strong>.</li>
+              <li><strong>Ý nghĩa kết quả:</strong> Điểm sau tune được ghi nhận là <em>validation-selected</em> trước khi khóa để đánh giá trên <code>test</code>.</li>
+            </ul>
+          </div>
+          <div class="card white accent-amber">
+            <div class="card-title"><span>3. Biển nhỏ &amp; Lỗi (<code>small_evaluate.py</code>)</span></div>
+            <ul class="clean">
+              <li><strong>4 ngưỡng diện tích tích lũy GT gốc:</strong> <code>&lt;128</code>, <code>&lt;256</code>, <code>&lt;512</code>, <code>&lt;1,024 px²</code> (chỉ số chính: <code>&lt;1,024</code>), kèm <code>size-recall bins</code> rời rạc.</li>
+              <li><strong>Metrics mỗi ngưỡng:</strong> <code>GT</code>, <code>TP</code>, <code>FN</code>, <code>mAP@0.5</code>, <code>mAP@0.5:0.95</code>, <code>Recall_small</code> (COCO <code>maxDets=100</code>).</li>
+              <li><strong>6 nhóm lỗi chẩn đoán:</strong> <em>Missed, Wrong class, Localization (0.1 ≤ IoU &lt; 0.5), Loc+Class, Duplicate, Extra prediction</em>.</li>
+              <li><strong>6 ảnh cố định:</strong> Chọn theo độ phủ GT để đối chiếu trực quan Baseline vs Cải tiến.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="note-strip">
+          <strong>Lưu ý định nghĩa trong code (<code>src/small_evaluation.py</code>):</strong> Các ngưỡng <code>&lt;128, &lt;256, &lt;512, &lt;1024 px²</code> là <strong>lồng nhau/tích lũy</strong> (tính trên hộp GT gốc trước khi resize/tiling), khác với bảng <code>size_recall.csv</code> dùng các khoảng diện tích rời rạc không giao nhau.
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: src/evaluation.py, src/tuning.py, src/small_evaluation.py, AGENTS.md</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 9: RESULTS PART 1 - YOLOV8 ABLATION ==================== -->
+    <section class="slide" data-title="Kết quả YOLOv8 (Val gốc)">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Kết quả thực nghiệm (1/2): Chuỗi Ablation trên YOLOv8</h2>
+          <span class="eyebrow">08 · Kết quả thực nghiệm</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Trên tập val 20% gốc, tăng độ phân giải (<code>640→1280</code>: +0.159 mAP50-95) và làm sạch dữ liệu (<code>YOLOv8m train SẠCH</code>: đạt đỉnh <strong>mAP@0.5 = 0.7836</strong>, <strong>mAP@0.5:0.95 = 0.5203</strong>) tạo đột phá lớn nhất.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2" style="grid-template-columns: 0.94fr 1.06fr;">
+          <div class="card white">
+            <div class="card-title">
+              <span>Tiến trình mAP@0.5 &amp; mAP@0.5:0.95 (Ultralytics AP)</span>
+              <span class="status-pill pill-done">Val 20% gốc</span>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="yoloAblationChart"></canvas>
+            </div>
+            <div class="note-strip">
+              <strong>Lưu ý đối chiếu:</strong> Nhóm Đức (<code>v8s</code> 640/960/1280) chấm ở <code>conf=0.25</code>; nhóm Khánh (Scale, A1–A5, SẠCH) chấm ở <code>conf=0.001, nms=0.6</code>.
+            </div>
+          </div>
+          <div class="card white" style="justify-content:center;">
+            <div class="card-title"><span>Bảng tổng hợp cấu hình (<code>Traffic Sign - Đức/Khánh.csv</code>)</span></div>
+            <table class="acad" style="font-size:11px;">
+              <thead>
+                <tr><th>Cấu hình</th><th class="num">Size</th><th class="num">P ↑</th><th class="num">R ↑</th><th class="num">F1 ↑</th><th class="num">mAP50 ↑</th><th class="num">50-95 ↑</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>v8s baseline (Đức)</td><td class="num">640</td><td class="num">0.768</td><td class="num">0.427</td><td class="num">0.549</td><td class="num">0.423</td><td class="num">0.253</td></tr>
+                <tr><td>v8s (Đức)</td><td class="num">960</td><td class="num">0.801</td><td class="num">0.528</td><td class="num">0.637</td><td class="num">0.558</td><td class="num">0.351</td></tr>
+                <tr><td>v8s (Đức)</td><td class="num">1280</td><td class="num">0.818</td><td class="num">0.605</td><td class="num">0.696</td><td class="num">0.649</td><td class="num">0.412</td></tr>
+                <tr><td>v8s Progressive</td><td class="num">640→1280</td><td class="num">0.830</td><td class="num">0.588</td><td class="num">0.688</td><td class="num">0.640</td><td class="num">0.421</td></tr>
+                <tr><td>v8n (3.1M, Khánh)</td><td class="num">1280</td><td class="num">0.834</td><td class="num">0.491</td><td class="num">0.618</td><td class="num">0.567</td><td class="num">0.367</td></tr>
+                <tr><td>v8l (43.6M, Khánh)</td><td class="num">1280</td><td class="num">0.880</td><td class="num">0.615</td><td class="num">0.724</td><td class="num">0.665</td><td class="num">0.441</td></tr>
+                <tr><td>v8m A1 Baseline</td><td class="num">1280</td><td class="num">0.865</td><td class="num">0.598</td><td class="num">0.707</td><td class="num">0.656</td><td class="num">0.437</td></tr>
+                <tr><td>v8m A2 Basic Aug</td><td class="num">1280</td><td class="num" style="font-weight:700;">0.883</td><td class="num">0.638</td><td class="num">0.741</td><td class="num">0.706</td><td class="num">0.479</td></tr>
+                <tr><td>v8m A3 +Mosaic</td><td class="num">1280</td><td class="num">0.860</td><td class="num">0.661</td><td class="num">0.747</td><td class="num second">0.712</td><td class="num second">0.489</td></tr>
+                <tr><td>v8m A4 +Blur+Noise</td><td class="num">1280</td><td class="num">0.864</td><td class="num">0.660</td><td class="num">0.748</td><td class="num">0.710</td><td class="num">0.487</td></tr>
+                <tr><td>v8m A5 +Obj Crop</td><td class="num">1280</td><td class="num">0.857</td><td class="num second">0.681</td><td class="num second">0.759</td><td class="num">0.715</td><td class="num">0.479</td></tr>
+                <tr class="highlight"><td><strong>v8m train SẠCH</strong></td><td class="num">1280</td><td class="num">0.841</td><td class="num best">0.730</td><td class="num best">0.782</td><td class="num best">0.784</td><td class="num best">0.520</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: docs/Traffic Sign - Đức.csv &amp; docs/Traffic Sign - Khánh.csv</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 10: RESULTS PART 2 - FASTER R-CNN & NEW SPLIT ==================== -->
+    <section class="slide" data-title="So sánh Faster R-CNN & Val/Test mới">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Kết quả (2/2): Đối sánh Faster R-CNN &amp; Bảng Val/Test 3 phần</h2>
+          <span class="eyebrow amber">09 · Đối chứng 2-Stage &amp; Chờ số liệu mới</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Ở đầu vào <code>640</code>, Faster R-CNN vượt trội YOLOv8s (+0.032 mAP@0.5:0.95); bảng kết quả trên split <code>Val (486) / Test (401)</code> và cấu hình <code>1280 / Tiling</code> đang chờ điền sau lượt chạy Kaggle.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="card white">
+          <div class="card-title">
+            <span>A. Đối sánh Faster R-CNN vs YOLOv8 (Tập Val 20% gốc — đã chạy &amp; đang chờ)</span>
+            <span class="status-pill pill-info">COCO AP vs Ultralytics AP</span>
+          </div>
+          <table class="acad">
+            <thead>
+              <tr><th>Mô hình &amp; Cấu hình</th><th>Chuẩn AP</th><th class="num">ImgSz</th><th>Anchor / Xử lý</th><th class="num">mAP@0.5 ↑</th><th class="num">mAP@0.5:0.95 ↑</th><th>Trạng thái</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>YOLOv8s baseline (Đức)</td><td>Ultralytics</td><td class="num">640</td><td>Anchor-free, <code>conf=0.25, nms=0.7</code></td><td class="num">0.4229</td><td class="num">0.2533</td><td><span class="status-pill pill-done">Hoàn tất</span></td></tr>
+              <tr class="highlight"><td><strong>Faster R-CNN baseline</strong> (<code>gyxcoli5</code>)</td><td>COCO (<code>pycocotools</code>)</td><td class="num">640</td><td>Anchor <code>(32..512)</code>, AdamW 1e-4, 20 ep</td><td class="num best">0.4828</td><td class="num best">0.2848</td><td><span class="status-pill pill-done">Hoàn tất</span></td></tr>
+              <tr><td>Faster R-CNN anchor nhỏ (<code>h8t3jy1k</code>)</td><td>COCO (<code>pycocotools</code>)</td><td class="num">640</td><td>Anchor <code>(16..256)</code> (nhiều FP nền ở 640)</td><td class="num">0.4524</td><td class="num">0.2808</td><td><span class="status-pill pill-done">Hoàn tất</span></td></tr>
+              <tr class="pending-row"><td>Faster R-CNN 1280 + HSV</td><td>COCO (<code>pycocotools</code>)</td><td class="num">1280</td><td>Anchor <code>(16..256)</code>, HSV-only, sạch</td><td class="num"><span class="slot-badge">[Chờ]</span></td><td class="num"><span class="slot-badge">[Chờ]</span></td><td><span class="status-pill pill-todo">Đang/Chờ chạy</span></td></tr>
+              <tr class="pending-row"><td>Faster R-CNN Tiling 640</td><td>COCO (<code>pycocotools</code>)</td><td class="num">640 (tile)</td><td>Overlap 20%, <code>batched_nms</code></td><td class="num"><span class="slot-badge">[Chờ]</span></td><td class="num"><span class="slot-badge">[Chờ]</span></td><td><span class="status-pill pill-todo">Đang/Chờ chạy</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card white" style="flex:1;">
+          <div class="card-title">
+            <span>B. Khung tổng hợp kết quả trên Split 3 phần mới (<code>Val 486</code> / <code>Test 401</code>)</span>
+            <span class="slot-badge">Khung chờ bổ sung từ evaluate.py</span>
+          </div>
+          <table class="acad">
+            <thead>
+              <tr><th>Mô hình</th><th>Tập đánh giá</th><th>Cấu hình (ImgSz / Tiling / Tune)</th><th class="num">P ↑</th><th class="num">R ↑</th><th class="num">F1 ↑</th><th class="num">mAP@0.5 ↑</th><th class="num">mAP@0.5:0.95 ↑</th></tr>
+            </thead>
+            <tbody>
+              <tr class="pending-row"><td>YOLOv8s (Baseline)</td><td>Val / Test</td><td>640 · <code>tile=false</code></td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td></tr>
+              <tr class="pending-row"><td>YOLOv8s / m (1280 / SẠCH)</td><td>Val / Test</td><td>1280 · <code>tile=false</code> (hoặc 640/480)</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td></tr>
+              <tr class="pending-row"><td>Faster R-CNN (640 baseline)</td><td>Val / Test</td><td>640 · <code>gyxcoli5</code> (retrospective)</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td></tr>
+              <tr class="pending-row"><td>Faster R-CNN (1280 / Tiling)</td><td>Val / Test</td><td>1280 hoặc Tiling 640 (20%)</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td><td class="num">— / —</td></tr>
+            </tbody>
+          </table>
+          <div class="note-strip">
+            <strong>Nhắc lại quy ước:</strong> Các tham số <code>nms_iou</code> và <code>conf</code> phải cố định từ <code>tune.py</code> trên <strong>Val</strong> trước khi chạy 1 lần trên <strong>Test</strong>. Hai chuẩn Ultralytics AP và COCO AP sẽ được tách cột/chú thích rõ ràng khi điền số.
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: docs/Traffic Sign - Minh.csv &amp; splits/train_val_test_v1.json</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 11: SMALL-OBJECT METRICS & ERROR ANALYSIS ==================== -->
+    <section class="slide" data-title="Phân tích Biển nhỏ & Lỗi">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Đánh giá chuyên sâu Biển báo nhỏ &amp; Phân tích lỗi</h2>
+          <span class="eyebrow amber">10 · Small-Sign Metrics (Chờ chạy)</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Hệ thống tách hiệu năng trên 4 ngưỡng diện tích tích lũy (<code>&lt;128, &lt;256, &lt;512, &lt;1024 px²</code>) và phân rã 6 dạng lỗi để kiểm chứng phần cải thiện thực sự đến từ nhóm biển nhỏ nào.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2 grid-2-wide-left">
+          <div class="card white" style="justify-content:space-between;">
+            <div class="card-title">
+              <span>Bảng chỉ số Small-Object (<code>small_object_metrics.csv</code>)</span>
+              <span class="slot-badge">Chờ bổ sung từ small_evaluate.py</span>
+            </div>
+            <table class="acad">
+              <thead>
+                <tr>
+                  <th>Ngưỡng diện tích</th>
+                  <th class="num">GT count</th>
+                  <th class="num">TP (Base → Cải tiến)</th>
+                  <th class="num">FN (Base → Cải tiến)</th>
+                  <th class="num">mAP@0.5 ↑</th>
+                  <th class="num">mAP@0.5:0.95 ↑</th>
+                  <th class="num">Recall_small ↑</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="pending-row"><td><code>&lt; 128 px²</code></td><td class="num">[GT]</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td></tr>
+                <tr class="pending-row"><td><code>&lt; 256 px²</code></td><td class="num">[GT]</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td></tr>
+                <tr class="pending-row"><td><code>&lt; 512 px²</code></td><td class="num">[GT]</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td></tr>
+                <tr class="highlight pending-row"><td><strong><code>&lt; 1,024 px²</code> (Chính)</strong></td><td class="num">[GT]</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td><td class="num">— → —</td></tr>
+              </tbody>
+            </table>
+            <div class="card" style="padding:10px 12px; margin-top:4px;">
+              <div class="card-title">Chỗ đặt biểu đồ Size-Recall Bins &amp; PR Curve theo cỡ biển</div>
+              <div style="height:105px; border:1.5px dashed #cbd5e1; border-radius:6px; display:flex; align-items:center; justify-content:center; color:#64748b; font-size:12px; text-align:center; padding:8px;">
+                <div>[Slot chèn ảnh biểu đồ từ <code>small_evaluation/&lt;split&gt;/baseline/*.png</code><br>
+                (Recall theo khoảng diện tích rời rạc &amp; đối sánh Baseline vs Improved)]</div>
+              </div>
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px; min-height:0;">
+            <div class="card white" style="flex:1;">
+              <div class="card-title">
+                <span>Phân loại 6 nhóm lỗi</span>
+                <span class="slot-badge">Chờ từ diagnose / small_eval</span>
+              </div>
+              <table class="acad">
+                <thead><tr><th>Nhóm lỗi</th><th>Điều kiện xác định</th><th class="num">Base</th><th class="num">Cải tiến</th></tr></thead>
+                <tbody>
+                  <tr><td><strong style="color:#d97706;">Missed (FN)</strong></td><td>GT không khớp pred (IoU &lt; 0.1)</td><td class="num">—</td><td class="num">—</td></tr>
+                  <tr><td><strong style="color:#6d28d9;">Wrong class</strong></td><td>IoU ≥ 0.5 nhưng sai lớp</td><td class="num">—</td><td class="num">—</td></tr>
+                  <tr><td><strong style="color:#0369a1;">Localization</strong></td><td>Đúng lớp, 0.1 ≤ IoU &lt; 0.5</td><td class="num">—</td><td class="num">—</td></tr>
+                  <tr><td><strong style="color:#be185d;">Loc + Class</strong></td><td>Sai lớp, 0.1 ≤ IoU &lt; 0.5</td><td class="num">—</td><td class="num">—</td></tr>
+                  <tr><td><strong style="color:#475569;">Duplicate</strong></td><td>Box dư trùng GT đã khớp (IoU ≥ 0.5)</td><td class="num">—</td><td class="num">—</td></tr>
+                  <tr><td><strong style="color:#dc2626;">Extra pred (FP)</strong></td><td>Dự đoán nền ngoài vùng GT</td><td class="num">—</td><td class="num">—</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="note-strip">
+              <strong>Lưu ý kỹ thuật:</strong> Chẩn đoán ở ngưỡng heuristic <code>localization_min_iou = 0.1</code> giúp tách nguyên nhân <em>bỏ sót hoàn toàn</em> khỏi <em>lệch khung bao</em> hoặc <em>nhầm lớp</em> (đặc biệt hay gặp ở các biển nhỏ <code>&lt;256 px²</code>).
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: src/small_evaluation.py &amp; src/diagnostics.py</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 12: 6 FIXED VALIDATION IMAGES ==================== -->
+    <section class="slide" data-title="So sánh 6 ảnh cố định">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Trực quan hóa so sánh trên 6 ảnh cố định (Tập Val)</h2>
+          <div class="tab-bar">
+            <button class="tab-btn active" onclick="switchTab(this, 'tab-gt')">6 ảnh Ground Truth (Có zoom biển nhỏ)</button>
+            <button class="tab-btn" onclick="switchTab(this, 'tab-cmp')">Khung so sánh Baseline vs Improved</button>
+          </div>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Bộ 6 ảnh cố định (<code>11470, 12328, 3363, 3094, 9192, 12264</code>) phủ đủ các lớp và kích thước siêu nhỏ (từ <code>30 px²</code>), dùng làm chuẩn đối chiếu trực quan giữa các mô hình.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div id="tab-gt" class="tab-panel active">
+          <div class="fixed-grid">
+            <div class="fixed-card" onclick="openLightbox('assets/fixed_11470.png', '11470.png — 12 biển (12/12 nhỏ <1024 px²; nhỏ nhất 72 px² · 8×9 px)')">
+              <div class="fixed-card-head"><span>11470.png</span><span class="sub">12 biển nhỏ · min 72 px²</span></div>
+              <img src="assets/fixed_11470.png" alt="11470.png" />
+            </div>
+            <div class="fixed-card" onclick="openLightbox('assets/fixed_12328.png', '12328.png — 11 biển (11/11 nhỏ <1024 px²; 361–864 px²)')">
+              <div class="fixed-card-head"><span>12328.png</span><span class="sub">11 biển nhỏ · min 361 px²</span></div>
+              <img src="assets/fixed_12328.png" alt="12328.png" />
+            </div>
+            <div class="fixed-card" onclick="openLightbox('assets/fixed_3363.png', '3363.png — 6 biển (5 nhỏ <1024 px²; siêu nhỏ 30 px² · 5×6 px)')">
+              <div class="fixed-card-head"><span>3363.png</span><span class="sub">5/6 nhỏ · min 30 px² (5×6)</span></div>
+              <img src="assets/fixed_3363.png" alt="3363.png" />
+            </div>
+            <div class="fixed-card" onclick="openLightbox('assets/fixed_3094.png', '3094.png — 3 biển (3/3 nhỏ <1024 px²; 256–378 px²)')">
+              <div class="fixed-card-head"><span>3094.png</span><span class="sub">3 biển nhỏ · 256–378 px²</span></div>
+              <img src="assets/fixed_3094.png" alt="3094.png" />
+            </div>
+            <div class="fixed-card" onclick="openLightbox('assets/fixed_9192.png', '9192.png — 2 biển gốc trùng vị trí (240–272 px²; gộp còn 1 ở clean_iou050)')">
+              <div class="fixed-card-head"><span>9192.png</span><span class="sub">240–272 px² (clean→1)</span></div>
+              <img src="assets/fixed_9192.png" alt="9192.png" />
+            </div>
+            <div class="fixed-card" onclick="openLightbox('assets/fixed_12264.png', '12264.png — 6 biển (5 nhỏ <1024 px²; min 63 px² · 9×7 px)')">
+              <div class="fixed-card-head"><span>12264.png</span><span class="sub">5/6 nhỏ · min 63 px²</span></div>
+              <img src="assets/fixed_12264.png" alt="12264.png" />
+            </div>
+          </div>
+        </div>
+        <div id="tab-cmp" class="tab-panel">
+          <div class="grid-3" style="flex:1; min-height:0;">
+            <div class="card white"><div class="card-title">11470.png (12 nhỏ)</div><div style="flex:1;border:1.5px dashed #cbd5e1;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:11.5px;color:#64748b;padding:8px;"><div>[Slot: Baseline vs Improved / Faster R-CNN<br><code>comparisons/01.png</code>]</div></div></div>
+            <div class="card white"><div class="card-title">12328.png (11 nhỏ)</div><div style="flex:1;border:1.5px dashed #cbd5e1;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:11.5px;color:#64748b;padding:8px;"><div>[Slot: Baseline vs Improved / Faster R-CNN<br><code>comparisons/02.png</code>]</div></div></div>
+            <div class="card white"><div class="card-title">3363.png (min 30 px²)</div><div style="flex:1;border:1.5px dashed #cbd5e1;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:11.5px;color:#64748b;padding:8px;"><div>[Slot: Baseline vs Improved / Faster R-CNN<br><code>comparisons/03.png</code>]</div></div></div>
+            <div class="card white"><div class="card-title">3094.png (3 nhỏ)</div><div style="flex:1;border:1.5px dashed #cbd5e1;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:11.5px;color:#64748b;padding:8px;"><div>[Slot: Baseline vs Improved / Faster R-CNN<br><code>comparisons/04.png</code>]</div></div></div>
+            <div class="card white"><div class="card-title">9192.png (clean→1)</div><div style="flex:1;border:1.5px dashed #cbd5e1;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:11.5px;color:#64748b;padding:8px;"><div>[Slot: Baseline vs Improved / Faster R-CNN<br><code>comparisons/05.png</code>]</div></div></div>
+            <div class="card white"><div class="card-title">12264.png (min 63 px²)</div><div style="flex:1;border:1.5px dashed #cbd5e1;border-radius:6px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:11.5px;color:#64748b;padding:8px;"><div>[Slot: Baseline vs Improved / Faster R-CNN<br><code>comparisons/06.png</code>]</div></div></div>
+          </div>
+          <div class="note-strip">
+            Chuyển bằng nút tab phía trên (hoặc chạy <code>small_evaluate.py</code> với <code>small_evaluation.compare_to=...</code> để xuất các cặp ảnh đối sánh tự động).
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Click vào từng ảnh để phóng to · Khung xanh lá: GT &lt; 1,024 px²; Xanh dương: ≥ 1,024 px²</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 13: REAL-TIME VIDEO PROCESSING ==================== -->
+    <section class="slide" data-title="Kỹ thuật xử lý Real-time Video">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Kỹ thuật xử lý Video thời gian thực (<code>demo.py</code> &amp; OpenVINO)</h2>
+          <span class="eyebrow teal">11 · Kỹ thuật triển khai</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Tách luồng Worker–UI, chuyển sang <strong>OpenVINO FP32</strong>, giới hạn luồng OpenMP và chuyển bước nén JPEG sang worker giúp tối ưu độ trễ suy luận và loại bỏ nghẽn UI Streamlit.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="card white" style="padding:10px 14px;">
+          <svg viewBox="0 0 920 82" style="width:100%; height:auto; max-height:76px;">
+            <defs>
+              <marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"/>
+              </marker>
+            </defs>
+            <rect x="6" y="10" width="160" height="60" rx="7" fill="#f8fafc" stroke="#94a3b8"/>
+            <text x="86" y="34" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">1. Video MP4 (≤200MB)</text>
+            <text x="86" y="52" text-anchor="middle" font-size="10.5" fill="#475569">OpenCV grab() skip 0..29</text>
+
+            <rect x="192" y="10" width="210" height="60" rx="7" fill="#e0f2fe" stroke="#0369a1"/>
+            <text x="297" y="34" text-anchor="middle" font-size="12" font-weight="700" fill="#0369a1">2. OpenVINO FP32 / PyTorch</text>
+            <text x="297" y="52" text-anchor="middle" font-size="10.5" fill="#0f172a">Dynamic shapes · Warmup · Threads≤2</text>
+
+            <rect x="428" y="10" width="225" height="60" rx="7" fill="#ccfbf1" stroke="#0f766e"/>
+            <text x="540" y="34" text-anchor="middle" font-size="12" font-weight="700" fill="#0f766e">3. Worker Render (VideoJob)</text>
+            <text x="540" y="52" text-anchor="middle" font-size="10.5" fill="#0f172a">Scale 960×540 · 1 JPEG/frame (seq)</text>
+
+            <rect x="679" y="10" width="235" height="60" rx="7" fill="#fef3c7" stroke="#b45309"/>
+            <text x="796" y="34" text-anchor="middle" font-size="12" font-weight="700" fill="#b45309">4. Streamlit UI Fragment</text>
+            <text x="796" y="52" text-anchor="middle" font-size="10.5" fill="#0f172a">Poll ≤30 Hz · postScriptGC=false</text>
+
+            <line x1="166" y1="40" x2="189" y2="40" stroke="#0f766e" stroke-width="2" marker-end="url(#arr3)"/>
+            <line x1="402" y1="40" x2="425" y2="40" stroke="#0f766e" stroke-width="2" marker-end="url(#arr3)"/>
+            <line x1="653" y1="40" x2="676" y2="40" stroke="#0f766e" stroke-width="2" marker-end="url(#arr3)"/>
+          </svg>
+        </div>
+
+        <div class="grid-2">
+          <div class="card white">
+            <div class="card-title">4 kỹ thuật tối ưu cốt lõi trong mã nguồn</div>
+            <ul class="clean" style="gap:6px;">
+              <li><strong>Xuất &amp; Cache OpenVINO FP32 (<code>src/demo_model.py</code>):</strong> Khóa <code>device="intel:cpu"</code>, <code>dynamic=True</code> (giữ letterbox cho mọi tỉ lệ khung hình), <code>LATENCY</code> hint, dummy warmup 1 lần tránh recompile khi UI rerun, cache theo SHA-256 trọng số.</li>
+              <li><strong>Tránh tranh chấp luồng &amp; GC pause:</strong> Đặt <code>torch.set_num_threads(min(2, ...))</code> để PyTorch không giành CPU của OpenVINO; tắt <code>runner.postScriptGC</code> (tránh dừng ~<strong>142 ms</strong> sau mỗi chu kỳ fragment của Streamlit 1.58).</li>
+              <li><strong>Chống encode lặp trên UI (<code>PreviewRefresh</code>):</strong> Worker nén JPEG 1 lần duy nhất mỗi frame; UI dùng <code>preview_seq</code> để bỏ qua tick trùng (giảm từ <strong>853 → 60</strong> lần encode ở skip 0).</li>
+              <li><strong>Kiểm soát pacing tường minh:</strong> Không tự ý drop frame ngoài mức <code>skip_frames</code> người dùng chọn; dùng <code>capture.grab()</code> bỏ qua giải mã pixel các frame bị skip.</li>
+            </ul>
+          </div>
+          <div class="card white" style="justify-content:space-between;">
+            <div class="card-title">
+              <span>Benchmark thực đo trên CPU Intel i7-8665U (<code>imgsz=640</code>)</span>
+              <span class="status-pill pill-done">Số liệu đo thật</span>
+            </div>
+            <table class="acad">
+              <thead><tr><th>Phép đo (60 frame đầu, median)</th><th class="num">PyTorch CPU</th><th class="num">OpenVINO FP32</th></tr></thead>
+              <tbody>
+                <tr><td>Inference mean (20 mẫu)</td><td class="num">160.3 ms</td><td class="num best">134.3 ms (-16.2%)</td></tr>
+                <tr><td>Video worker · <code>skip = 0</code></td><td class="num">3.92 FPS</td><td class="num best">4.31 FPS</td></tr>
+                <tr><td>Video worker · <code>skip = 4</code></td><td class="num">2.93 FPS</td><td class="num best">3.85 FPS</td></tr>
+                <tr><td>JPEG encodes UI (Trước → Sau)</td><td class="num" colspan="2">Skip 0: <code>853 → 60</code> · Skip 4: <code>183 → 12</code></td></tr>
+                <tr><td>Độ sai lệch số học (20 ảnh/frame)</td><td class="num" colspan="2">IoU ≥ <code>0.999999</code> · Lệch box ≤ <code>0.000031 px</code></td></tr>
+              </tbody>
+            </table>
+            <div class="note-strip">
+              <strong>Đánh giá trung thực:</strong> Tối ưu OpenVINO + UI giúp giảm nghẽn và giữ đồng nhất số học tuyệt đối, nhưng trên CPU laptop (i7-8665U) chưa đạt 25–30 FPS thời gian thực (cần CUDA GPU hoặc TensorRT/INT8 cho 30 FPS).
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: src/video_demo.py, src/demo_model.py, demo.py, README.md</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 14: LIMITATIONS & FUTURE WORK ==================== -->
+    <section class="slide" data-title="Hạn chế & Hướng phát triển">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Hạn chế (Limitations) &amp; Hướng phát triển</h2>
+          <span class="eyebrow amber">12 · Tự đánh giá khách quan</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Nhìn nhận thẳng 4 giới hạn về dữ liệu test không nhãn, mất cân bằng lớp, chi phí tính toán ở phân giải cao và khả năng chạy song song của Faster R-CNN.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card white accent-danger">
+            <div class="card-title">Các hạn chế hiện tại của hệ thống</div>
+            <ul class="clean" style="gap:9px;">
+              <li><strong>Thiếu nhãn ở Public Test:</strong> 586 ảnh <code>traffic_public_test</code> không có ground truth công khai; toàn bộ mAP phải đánh giá trên <code>val/test</code> chia từ 4,500 ảnh gốc, và ngưỡng từ <code>tune.py</code> mang tính <em>validation-selected</em>.</li>
+              <li><strong>Mất cân bằng lớp chưa xử lý triệt để:</strong> Dù đã thiết kế <code>cls_pw</code> trong YAML, các thí nghiệm chính hiện giữ mặc định <code>cls_pw = 0.0</code> nên lớp ít mẫu (như <em>Cấm rẽ</em> 5.4%) vẫn nhạy cảm.</li>
+              <li><strong>Độ trễ ở phân giải cao &amp; CPU biên:</strong> Tăng từ <code>640 → 1280</code> hoặc <code>tiling 640</code> tăng mạnh mAP nhưng làm tăng chi phí VRAM/thời gian suy luận; CPU i7-8665U ở <code>640</code> mới đạt ~4.31 FPS (OpenVINO FP32).</li>
+              <li><strong>Hạn chế hạ tầng Faster R-CNN:</strong> Khâu phân tích Faster R-CNN hiện chạy trên 1 GPU/lần, chưa hỗ trợ resume giữa chừng và cần đồng bộ đầy đủ với <code>small_evaluate.py</code> trên nhánh chính.</li>
+            </ul>
+          </div>
+          <div class="card white accent-teal">
+            <div class="card-title">Hướng cải tiến tiếp theo</div>
+            <ul class="clean" style="gap:9px;">
+              <li><strong>Hoàn thiện đối chiếu trên Split 3 phần:</strong> Đánh giá đồng bộ <code>evaluate.py</code> và <code>small_evaluate.py</code> cho cả Faster R-CNN (1280, Tiling 640) và YOLOv8 trên tập <code>val (486) / test (401)</code>.</li>
+              <li><strong>Thử nghiệm Loss &amp; Class Weighting:</strong> Đánh giá có kiểm soát <code>cls_pw ∈ {0.25, 0.5}</code> hoặc Focal/Copy-Paste có kiểm soát cho lớp <em>Cấm rẽ</em> và <em>Giới hạn tốc độ</em>.</li>
+              <li><strong>Tối ưu triển khai Edge/GPU:</strong> Lượng tử hóa INT8 / TensorRT cho mô hình nhẹ (<code>YOLOv8s/m</code>) kết hợp kiểm thử FPS thực tế tại <code>640</code> và <code>960</code>.</li>
+              <li><strong>Khai thác ngữ cảnh chuỗi frame (Video):</strong> Kết hợp tracking liên khung hình (như ByteTrack/Kalman filter) để ổn định dự đoán biển báo nhỏ nhấp nháy qua từng frame.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>Nguồn: AGENTS.md, README.md, docs/huong_dan_thuyet_trinh_van_dap.md</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 15: CONCLUSION, CONTRIBUTIONS & DISCLOSURE ==================== -->
+    <section class="slide" data-title="Tổng kết & Phân công">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Tổng kết, Đóng góp thành viên &amp; Minh bạch học thuật</h2>
+          <span class="eyebrow">13 · Kết luận</span>
+        </div>
+        <div class="takeaway">
+          <strong>Thông điệp chính:</strong> Chất lượng nhãn sạch kết hợp độ phân giải phù hợp quyết định phần lớn độ chính xác với biển báo nhỏ, trong khi kiến trúc 1-stage/2-stage bổ trợ rõ rệt về tốc độ và độ chính xác ở độ phân giải vừa.
+        </div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-3">
+          <div class="card white accent-blue">
+            <div class="card-title"><span>Phan Anh Đức</span><span class="status-pill pill-info">24022297</span></div>
+            <ul class="clean">
+              <li>Xây dựng pipeline YOLOv8/YOLO26, tích hợp Hydra &amp; W&amp;B provenance.</li>
+              <li>Cài đặt <code>evaluation.py</code>, <code>tuning.py</code>, <code>diagnostics.py</code>, <code>small_evaluation.py</code>, manifest 3 tập.</li>
+              <li>Phát triển ứng dụng Video Real-time (<code>demo.py</code>, <code>video_demo.py</code>, OpenVINO FP32).</li>
+            </ul>
+          </div>
+          <div class="card white accent-teal">
+            <div class="card-title"><span>Đỗ Hoàng Minh</span><span class="status-pill pill-info">[MSV]</span></div>
+            <ul class="clean">
+              <li>Thiết kế &amp; huấn luyện <strong>Faster R-CNN ResNet50-FPN v2</strong> (<code>fasterrcnn.py</code>, <code>fasterrcnn_analysis.py</code>).</li>
+              <li>Cài đặt <code>letterbox_geometry</code> / <code>inverse_bbox_xyxy</code>, thử nghiệm Anchor nhỏ <code>16..256</code>, HSV-only.</li>
+              <li>Triển khai Tiling 640 overlap 20% (<code>tiling.py</code>) và biên soạn bộ slide thuyết trình.</li>
+            </ul>
+          </div>
+          <div class="card white accent-amber">
+            <div class="card-title"><span>Nguyễn Tiến Ngọc Khánh</span><span class="status-pill pill-info">[MSV]</span></div>
+            <ul class="clean">
+              <li>Thực hiện EDA toàn diện (<code>eda.py</code>, <code>summary.md</code>) phát hiện lỗi trùng &amp; xung đột nhãn.</li>
+              <li>Xây dựng quy trình làm sạch 2 tầng (<code>annotation_cleaning.py</code>) &amp; duyệt tay <code>decisions.csv</code>.</li>
+              <li>Chạy thực nghiệm ablation YOLOv8 (scale <code>n→l</code>, <code>A1–A5</code>, Progressive Resize, <code>train SẠCH</code>).</li>
+            </ul>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">Phân biệt mã tự viết và thư viện kế thừa</div>
+            <ul class="clean">
+              <li><strong>Thư viện/Pretrained:</strong> <code>Ultralytics YOLOv8</code>, <code>Torchvision Faster R-CNN v2 (COCO_V1)</code>, <code>Albumentations</code>, <code>pycocotools</code>, <code>OpenVINO</code>, <code>Streamlit</code>, <code>Hydra</code>, <code>W&amp;B</code>.</li>
+              <li><strong>Nhóm tự phát triển:</strong> Tách tập theo <code>street_id</code>, làm sạch &amp; duyệt nhãn có kiểm định SHA-256, tiền xử lý letterbox/tiling/inverse box, hệ thống đánh giá biển nhỏ &amp; chẩn đoán lỗi, báo cáo HTML offline và kiến trúc streaming video.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-title">Công bố sử dụng AI (AI Disclosure)</div>
+            <ul class="clean">
+              <li>Nhóm sử dụng trợ lý AI (Codex / Antigravity) hỗ trợ tái cấu trúc mô-đun Python, viết unit test kiểm chứng, dựng khung báo cáo LaTeX và tạo bộ slide HTML từ dữ liệu thực của nhóm.</li>
+              <li>Mọi thiết kế thí nghiệm, quyết định sửa nhãn, huấn luyện/đánh giá trên Kaggle và kiểm chứng số liệu đều do các thành viên thực hiện trực tiếp.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer"><span>AIT3001 · Nhóm 6 · Cảm ơn thầy/cô và các bạn đã lắng nghe!</span><span></span></div>
+    </section>
+
+    <!-- Navigation Controls -->
+    <div class="nav-controls" aria-label="Điều khiển slide">
+      <button class="nav-btn" onclick="prevSlide()" title="Slide trước (←)">←</button>
+      <span class="slide-counter"><span id="current">1</span> / <span id="total">15</span></span>
+      <button class="nav-btn" onclick="nextSlide()" title="Slide sau (→)">→</button>
+      <button class="nav-btn" onclick="toggleGrid()" title="Xem toàn bộ slide (G)">☰</button>
+    </div>
+  </div>
+</div>
+
+<!-- Grid Overview Modal -->
+<div class="modal-backdrop" id="gridModal" onclick="if(event.target===this) toggleGrid()">
+  <div class="modal-box">
+    <div class="modal-head">
+      <strong>Tổng quan các slide (Phím tắt: G · Print/PDF: Ctrl+P)</strong>
+      <button class="modal-close" onclick="toggleGrid()">Đóng [Esc]</button>
+    </div>
+    <div class="overview-grid" id="overviewGrid"></div>
+  </div>
+</div>
+
+<!-- Lightbox Modal for Images -->
+<div class="modal-backdrop" id="lightboxModal" onclick="if(event.target===this) closeLightbox()">
+  <div class="modal-box" style="max-width:1080px;">
+    <div class="modal-head">
+      <strong id="lightboxCaption">Chi tiết ảnh</strong>
+      <button class="modal-close" onclick="closeLightbox()">Đóng [Esc]</button>
+    </div>
+    <img id="lightboxImg" src="" alt="Preview" />
+  </div>
+</div>
+
+<script>
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const total = slides.length;
+  let current = 1;
+  document.getElementById('total').textContent = total;
+
+  // Populate slide footers with print-only page numbers
+  slides.forEach((s, idx) => {
+    const spans = s.querySelectorAll('.slide-footer span');
+    if (spans.length >= 2) {
+      spans[1].className = 'print-page-num';
+      spans[1].textContent = `Slide ${idx + 1} / ${total}`;
+    }
+  });
+
+  function showSlide(n) {
+    current = Math.max(1, Math.min(total, n));
+    slides.forEach((s, i) => s.classList.toggle('active', i === current - 1));
+    document.getElementById('current').textContent = current;
+    document.getElementById('progressBar').style.width = ((current / total) * 100) + '%';
+    renderOverviewItems();
+  }
+  function nextSlide() { showSlide(current + 1); }
+  function prevSlide() { showSlide(current - 1); }
+
+  function renderOverviewItems() {
+    const grid = document.getElementById('overviewGrid');
+    grid.innerHTML = slides.map((s, idx) => `
+      <button class="overview-item ${idx + 1 === current ? 'current' : ''}" onclick="showSlide(${idx + 1}); toggleGrid(false);">
+        <div class="num">SLIDE ${idx + 1}</div>
+        <div class="ttl">${s.dataset.title || 'Slide ' + (idx + 1)}</div>
+      </button>
+    `).join('');
+  }
+
+  function toggleGrid(force) {
+    const modal = document.getElementById('gridModal');
+    const open = typeof force === 'boolean' ? force : !modal.classList.contains('open');
+    if (open) renderOverviewItems();
+    modal.classList.toggle('open', open);
+  }
+
+  function openLightbox(src, caption) {
+    document.getElementById('lightboxImg').src = src;
+    document.getElementById('lightboxCaption').textContent = caption;
+    document.getElementById('lightboxModal').classList.add('open');
+  }
+  function closeLightbox() {
+    document.getElementById('lightboxModal').classList.remove('open');
+  }
+
+  function switchTab(btn, panelId) {
+    const slide = btn.closest('.slide');
+    slide.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    slide.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    document.getElementById(panelId).classList.add('active');
+  }
+
+  document.addEventListener('keydown', (e) => {
+    const lbOpen = document.getElementById('lightboxModal').classList.contains('open');
+    const grOpen = document.getElementById('gridModal').classList.contains('open');
+    if (e.key === 'Escape') {
+      if (lbOpen) closeLightbox();
+      if (grOpen) toggleGrid(false);
+      return;
+    }
+    if (lbOpen || grOpen) return;
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { e.preventDefault(); nextSlide(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prevSlide(); }
+    else if (e.key === 'Home') { e.preventDefault(); showSlide(1); }
+    else if (e.key === 'End') { e.preventDefault(); showSlide(total); }
+    else if (e.key.toLowerCase() === 'g') { e.preventDefault(); toggleGrid(); }
+  });
+
+  // ===== Verified Data & Charts (Chart.js + Pure Canvas Offline Fallback) =====
+  function drawFallbackBarChart(canvasId, config) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const w = Math.max(460, rect.width || 560);
+    const h = Math.max(220, rect.height || 260);
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const { labels, datasets, stacked, horizontal, maxVal } = config;
+    const pad = horizontal
+      ? { top: 28, right: 24, bottom: 26, left: 118 }
+      : { top: 28, right: 16, bottom: 52, left: 42 };
+    const pw = w - pad.left - pad.right;
+    const ph = h - pad.top - pad.bottom;
+
+    // Legend
+    ctx.font = '11px system-ui, sans-serif';
+    let lx = pad.left;
+    datasets.forEach(ds => {
+      ctx.fillStyle = ds.color;
+      ctx.fillRect(lx, 8, 10, 10);
+      ctx.fillStyle = '#334155';
+      ctx.fillText(ds.label, lx + 14, 17);
+      lx += ctx.measureText(ds.label).width + 28;
+    });
+
+    const limit = maxVal || Math.max(...labels.map((_, i) =>
+      stacked ? datasets.reduce((s, d) => s + d.data[i], 0) : Math.max(...datasets.map(d => d.data[i]))
+    )) * 1.12;
+
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+
+    if (horizontal) {
+      for (let t = 0; t <= 4; t++) {
+        const x = pad.left + (pw * t) / 4;
+        ctx.beginPath(); ctx.moveTo(x, pad.top); ctx.lineTo(x, pad.top + ph); ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.textAlign = 'center';
+        ctx.fillText(Math.round((limit * t) / 4).toString(), x, pad.top + ph + 16);
+      }
+      const rowH = ph / labels.length;
+      const barH = Math.min(22, rowH * 0.65);
+      labels.forEach((lbl, i) => {
+        const y = pad.top + i * rowH + (rowH - barH) / 2;
+        ctx.fillStyle = '#0f172a'; ctx.textAlign = 'right';
+        ctx.fillText(lbl, pad.left - 8, y + barH * 0.72);
+        let acc = 0;
+        datasets.forEach(ds => {
+          const bw = (ds.data[i] / limit) * pw;
+          ctx.fillStyle = ds.color;
+          ctx.fillRect(pad.left + acc, y, bw, barH);
+          acc += bw;
+        });
+        const tot = datasets.reduce((s, d) => s + d.data[i], 0);
+        ctx.fillStyle = '#334155'; ctx.textAlign = 'left';
+        ctx.fillText(tot.toLocaleString(), pad.left + acc + 5, y + barH * 0.72);
+      });
+    } else {
+      for (let t = 0; t <= 4; t++) {
+        const y = pad.top + ph - (ph * t) / 4;
+        ctx.beginPath(); ctx.moveTo(pad.left, y); ctx.lineTo(pad.left + pw, y); ctx.stroke();
+        ctx.fillStyle = '#64748b'; ctx.textAlign = 'right';
+        const val = (limit * t) / 4;
+        ctx.fillText(limit <= 1.2 ? val.toFixed(2) : Math.round(val).toString(), pad.left - 6, y + 4);
+      }
+      const groupW = pw / labels.length;
+      const innerW = groupW * 0.72;
+      const barW = innerW / datasets.length;
+      labels.forEach((lbl, i) => {
+        const gx = pad.left + i * groupW + (groupW - innerW) / 2;
+        datasets.forEach((ds, di) => {
+          const bh = (ds.data[i] / limit) * ph;
+          ctx.fillStyle = ds.color;
+          ctx.fillRect(gx + di * barW, pad.top + ph - bh, Math.max(4, barW - 2), bh);
+        });
+        ctx.fillStyle = '#334155'; ctx.textAlign = 'center'; ctx.font = '10px system-ui, sans-serif';
+        ctx.fillText(lbl, pad.left + i * groupW + groupW / 2, pad.top + ph + 16);
+      });
+    }
+  }
+
+  function initCharts() {
+    // 1. EDA Class x Size (overleaf/summary.md exact numbers)
+    const edaLabels = [
+      'Nguy hiểm', 'Cấm dừng và đỗ', 'Cấm còn lại',
+      'Cấm ngược chiều', 'Hiệu lệnh', 'Giới hạn tốc độ', 'Cấm rẽ'
+    ];
+    const edaSmall = [1799, 1381, 1176, 1028, 714, 623, 331];
+    const edaMed   = [472,  504,  342,  101,  115, 171, 136];
+    const edaLarge = [58,   60,   26,   6,    8,   7,   22];
+
+    // 2. Three-way Split class % (splits/train_val_test_v1.json)
+    const splitLabels = ['Cấm ng.chiều', 'Cấm dừng/đỗ', 'Cấm rẽ', 'Tốc độ', 'Cấm còn lại', 'Nguy hiểm', 'Hiệu lệnh'];
+    const rawTrain = [1097, 1758, 440, 761, 1398, 2400, 779];
+    const rawVal   = [129, 234, 55, 87, 96, 421, 131];
+    const rawTest  = [151, 207, 55, 90, 265, 187, 89];
+    const pct = arr => { const s = arr.reduce((a,b)=>a+b,0); return arr.map(v => +(v*100/s).toFixed(1)); };
+
+    // 3. YOLO Ablation (docs/Traffic Sign - Đức.csv & Khánh.csv)
+    const ablLabels = ['v8s 640', 'v8s 960', 'v8s 1280', 'v8n 1280', 'v8m A1', 'v8l 1280', 'v8m A2', 'v8m A3', 'v8m A5', 'v8m SẠCH'];
+    const abl50     = [0.4229, 0.5584, 0.6492, 0.5669, 0.6556, 0.6652, 0.7057, 0.7122, 0.7151, 0.7836];
+    const abl5095   = [0.2533, 0.3507, 0.4123, 0.3666, 0.4371, 0.4412, 0.4792, 0.4890, 0.4786, 0.5203];
+
+    if (typeof Chart !== 'undefined') {
+      Chart.defaults.font.family = '"Inter", "Segoe UI", system-ui, sans-serif';
+      Chart.defaults.color = '#334155';
+
+      new Chart(document.getElementById('edaClassSizeChart'), {
+        type: 'bar',
+        data: {
+          labels: edaLabels,
+          datasets: [
+            { label: 'Small (<1,024 px²)', data: edaSmall, backgroundColor: '#0369a1' },
+            { label: 'Medium (1,024–9,216)', data: edaMed, backgroundColor: '#0f766e' },
+            { label: 'Large (≥9,216)', data: edaLarge, backgroundColor: '#d97706' }
+          ]
+        },
+        options: {
+          indexAxis: 'y',
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11 } } } },
+          scales: {
+            x: { stacked: true, grid: { color: '#f1f5f9' }, title: { display: true, text: 'Số lượng bbox (tổng 9,080)' } },
+            y: { stacked: true, grid: { display: false } }
+          }
+        }
+      });
+
+      new Chart(document.getElementById('splitBalanceChart'), {
+        type: 'bar',
+        data: {
+          labels: splitLabels,
+          datasets: [
+            { label: 'Train (3,613 ảnh)', data: pct(rawTrain), backgroundColor: '#0369a1' },
+            { label: 'Val (486 ảnh)', data: pct(rawVal), backgroundColor: '#0f766e' },
+            { label: 'Test (401 ảnh)', data: pct(rawTest), backgroundColor: '#d97706' }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11 } } } },
+          scales: {
+            x: { grid: { display: false } },
+            y: { grid: { color: '#f1f5f9' }, title: { display: true, text: 'Tỉ trọng lớp (%)' } }
+          }
+        }
+      });
+
+      new Chart(document.getElementById('yoloAblationChart'), {
+        type: 'bar',
+        data: {
+          labels: ablLabels,
+          datasets: [
+            { label: 'mAP@0.5', data: abl50, backgroundColor: '#0369a1', borderRadius: 3 },
+            { label: 'mAP@0.5:0.95', data: abl5095, backgroundColor: '#0f766e', borderRadius: 3 }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'top', labels: { boxWidth: 12, font: { size: 11 } } } },
+          scales: {
+            x: { grid: { display: false }, ticks: { font: { size: 10.5 } } },
+            y: { min: 0, max: 0.85, grid: { color: '#f1f5f9' } }
+          }
+        }
+      });
+    } else {
+      drawFallbackBarChart('edaClassSizeChart', {
+        labels: edaLabels, horizontal: true, stacked: true, maxVal: 2500,
+        datasets: [
+          { label: 'Small (<1024)', data: edaSmall, color: '#0369a1' },
+          { label: 'Medium', data: edaMed, color: '#0f766e' },
+          { label: 'Large', data: edaLarge, color: '#d97706' }
+        ]
+      });
+      drawFallbackBarChart('splitBalanceChart', {
+        labels: splitLabels, horizontal: false, stacked: false, maxVal: 40,
+        datasets: [
+          { label: 'Train %', data: pct(rawTrain), color: '#0369a1' },
+          { label: 'Val %', data: pct(rawVal), color: '#0f766e' },
+          { label: 'Test %', data: pct(rawTest), color: '#d97706' }
+        ]
+      });
+      drawFallbackBarChart('yoloAblationChart', {
+        labels: ablLabels, horizontal: false, stacked: false, maxVal: 0.85,
+        datasets: [
+          { label: 'mAP@0.5', data: abl50, color: '#0369a1' },
+          { label: 'mAP@0.5:0.95', data: abl5095, color: '#0f766e' }
+        ]
+      });
+    }
+  }
+
+  window.addEventListener('DOMContentLoaded', () => {
+    showSlide(1);
+    initCharts();
+  });
+</script>
+</body>
+</html>
