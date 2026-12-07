@@ -1,4 +1,4 @@
-"""Shared CPU metrics, ground truth and streamed YOLO inference for analysis stages."""
+"""Shared CPU metrics, ground truth and streamed detection inference for analysis stages."""
 
 import ast
 import csv
@@ -80,13 +80,11 @@ def _device_ids(value):
 
 
 def _multi_gpu_prediction_worker(checkpoint, image_paths, output_path, device, batch_size,
-                                 imgsz, confidence, nms_iou, max_detections, amp, tile):
+                                 imgsz, confidence, nms_iou, max_detections, amp, tile, backend="yolo"):
     """Predict one image shard on one GPU and save CPU predictions to JSON."""
     from src.diagnostics import _read_predictions
-    from ultralytics import YOLO, settings
-
-    settings.update({"wandb": False})
-    model = YOLO(checkpoint)
+    from src.inference import load_model
+    model = load_model(checkpoint, backend)
     results = model.predict(
         source=image_paths, stream=True, save=False, verbose=False,
         imgsz=int(imgsz), conf=float(confidence), iou=float(nms_iou),
@@ -122,7 +120,7 @@ def collect_predictions_multi_gpu(checkpoint, data_yaml, cfg, confidence, nms_io
                 args=(str(checkpoint), [str(path.resolve()) for path in shard], output_path,
                       device, batch_size, int(getattr(section, "imgsz", cfg.model.imgsz)),
                       confidence, nms_iou, max_detections,
-                      bool(section.amp) and str(device) != "cpu", section.tile),
+                      bool(section.amp) and str(device) != "cpu", section.tile, cfg.model.backend),
                 name=f"evaluate-gpu-{device}",
             )
             process.start()
@@ -314,8 +312,8 @@ def _load_validation_ground_truth(data_root, prepared_dir, subset="val"):
     return dataset, image_map
 
 
-def evaluate_coco_predictions(dataset, predictions):
-    """Return common COCO AP50 and AP50:95 for predictions in original coordinates."""
+def _coco_evaluator(dataset, predictions):
+    """Compute COCO metrics once, retaining the precision tensor for reports."""
     try:
         from pycocotools.coco import COCO
         from pycocotools.cocoeval import COCOeval
@@ -335,6 +333,39 @@ def evaluate_coco_predictions(dataset, predictions):
     evaluator.evaluate()
     evaluator.accumulate()
     evaluator.summarize()
+    return evaluator
+
+
+def evaluate_coco_predictions(dataset, predictions):
+    """Return common COCO AP50 and AP50:95 in original coordinates."""
+    evaluator = _coco_evaluator(dataset, predictions)
+    return float(evaluator.stats[1]), float(evaluator.stats[0])
+
+
+def save_coco_metrics(dataset, predictions, names, output):
+    """Export per-class AP and IoU=.50 PR without claiming Ultralytics metrics."""
+    from src.analysis import write_csv
+    evaluator = _coco_evaluator(dataset, predictions)
+    precision = evaluator.eval["precision"]
+    categories = list(evaluator.params.catIds)
+    iou_index = min(range(len(evaluator.params.iouThrs)),
+                    key=lambda index: abs(float(evaluator.params.iouThrs[index]) - 0.5))
+    rows, curves = [], []
+    for class_id, name in sorted(names.items()):
+        ap50, ap95 = None, None
+        if class_id in categories:
+            index = categories.index(class_id)
+            ap50 = _mean_valid(precision[iou_index, :, index, 0, -1])
+            ap95 = _mean_valid(precision[:, :, index, 0, -1].reshape(-1))
+            for recall, value in zip(evaluator.params.recThrs, precision[iou_index, :, index, 0, -1], strict=True):
+                if value >= 0:
+                    curves.append({"curve": "COCO PR IoU=0.50", "class_name": name,
+                                   "x": float(recall), "y": float(value),
+                                   "x_label": "Recall", "y_label": "Precision"})
+        rows.append({"class_id": class_id, "class_name": name, "ap50": ap50, "ap50_95": ap95})
+    write_csv(output / "class_ap.csv", rows)
+    write_csv(output / "native_curves.csv", curves,
+              ["curve", "class_name", "x", "y", "x_label", "y_label"])
     return float(evaluator.stats[1]), float(evaluator.stats[0])
 
 

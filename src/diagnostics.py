@@ -649,12 +649,10 @@ def _diagnostic_device_ids(value):
 
 
 def _diagnostic_prediction_worker(checkpoint, image_paths, output_path, device, batch_size,
-                                  imgsz, confidence, nms_iou, max_detections, amp, tile):
+                                  imgsz, confidence, nms_iou, max_detections, amp, tile, backend="yolo"):
     """Predict one diagnostic image shard and return CPU-only boxes."""
-    from ultralytics import YOLO, settings
-
-    settings.update({"wandb": False})
-    model = YOLO(checkpoint)
+    from src.inference import load_model
+    model = load_model(checkpoint, backend)
     results = model.predict(
         source=image_paths, stream=True, save=False, verbose=False,
         conf=float(confidence), iou=float(nms_iou), max_det=int(max_detections),
@@ -687,7 +685,7 @@ def _predict_diagnostic_shards(checkpoint, image_paths, cfg, devices):
                       int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
                       float(cfg.diagnostic.conf), float(cfg.diagnostic.nms_iou),
                       int(cfg.diagnostic.max_detections), bool(cfg.diagnostic.amp),
-                      cfg.diagnostic.tile),
+                      cfg.diagnostic.tile, getattr(cfg.model, "backend", "yolo")),
                 name=f"diagnostic-gpu-{device}",
             )
             process.start()
@@ -774,7 +772,8 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             predictions_by_image = _predict_diagnostic_shards(checkpoint_path, image_paths, cfg, devices)
             prediction_items = ((path, predictions_by_image[str(path.resolve())]) for path in image_paths)
         else:
-            model = YOLO(str(checkpoint_path))
+            from src.inference import load_model
+            model = load_model(checkpoint_path, getattr(cfg.model, "backend", "yolo"))
             device = devices[0]
             prediction_stream = model.predict(
                 source=[str(path) for path in image_paths],

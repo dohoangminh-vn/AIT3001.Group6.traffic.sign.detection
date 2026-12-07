@@ -211,17 +211,27 @@ class SmallEvaluationTests(unittest.TestCase):
         cell = cells[heading+2]
         self.assertIn("small_evaluate.py", cell)
         self.assertIn("*EVALUATION_ARGS", cells[heading+1])
-        self.assertIn("*EVALUATION_ARGS", cell)
+        self.assertNotIn("EVALUATION_ARGS", cell)
         ast.parse(cell)
         calls = []
-        namespace = {"RUN_DIR": self.root, "ARTIFACT_URI": "wandb://e/p/model:v1", "EVAL_SPLIT": "val", "DATA_ROOT": self.root,
-                     "DATA_SPLIT_ARGS": [], "TRACKING_MODE": "disabled", "EVALUATION_ARGS": ["evaluation.device=cpu"],
+        namespace = {"OUTPUT_ROOT": self.root, "EVAL_SPLIT": "val", "DATA_ROOT": self.root,
+                     "DATA_SPLIT_ARGS": [], "TRACKING_MODE": "disabled",
                      "sys": SimpleNamespace(executable="python"), "json": json,
-                     "analysis_prepared_dir": lambda _: self.root, "run_command": lambda *args: calls.append(args)}
-        write_json(self.root / "small_evaluate_run_manifest.json", {"stages": {"small_evaluation/val/baseline": {"path": "attempt"}}})
+                     "analysis_prepared_dir": lambda _: self.root}
+
+        def fake_command(arguments, stage):
+            calls.append((arguments, stage))
+            write_json(namespace["RUN_DIR"] / "small_evaluate_run_manifest.json",
+                       {"stages": {"small_evaluation/val/baseline": {"path": "attempt"}}})
+
+        namespace["run_command"] = fake_command
         exec(compile(cell, "<small-evaluate-cell>", "exec"), namespace)
         self.assertEqual(calls[0][1], "small-evaluate-existing")
-        self.assertIn("evaluation.device=cpu", calls[0][0])
+        self.assertIn("evaluation.device=[0,1]", calls[0][0])
+        self.assertIn("evaluation.split=val", calls[0][0])
+        self.assertIn("evaluation.inference.score_threshold=0.001", calls[0][0])
+        self.assertIn(f"analysis.checkpoint={namespace['ARTIFACT_URI']}", calls[0][0])
+        self.assertEqual(namespace["RUN_DIR"], self.root / namespace["RUN_NAME"])
 
 
 if __name__ == "__main__":

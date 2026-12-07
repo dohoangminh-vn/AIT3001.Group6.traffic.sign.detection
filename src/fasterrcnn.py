@@ -2,6 +2,7 @@
 
 import json
 import math
+import random
 from pathlib import Path
 
 from PIL import Image
@@ -9,12 +10,30 @@ from PIL import Image
 from src.data import preparation_options, prepare, prepared_annotation_csv, resolve_data_root
 from src.preprocess import inverse_bbox_xyxy, letterbox_geometry, online_geometry_transforms
 from src.run_naming import make_run_name
-from src.small_object_metrics import (
-    _load_validation_ground_truth,
-    evaluate_coco_predictions,
-    log_small_object_metrics,
-    validate_evaluation_config,
-)
+from src.evaluation_common import _load_validation_ground_truth, evaluate_coco_predictions, validate_inference_config
+from src.analysis import initialize_run, publish_best, write_csv
+
+
+class HSVLetterbox:
+    """Picklable geometry + YOLO HSV transform for RGB dataset images."""
+
+    def __init__(self, geometry, augmentation_cfg, enabled):
+        self.geometry = geometry
+        self.hsv = None
+        if enabled:
+            from ultralytics.data.augment import RandomHSV
+            gains = [float(augmentation_cfg[key]) for key in ("hsv_h", "hsv_s", "hsv_v")]
+            if any(not 0 <= gain <= 1 for gain in gains):
+                raise ValueError("HSV gains must be in [0, 1]")
+            self.hsv = RandomHSV(*gains)
+
+    def __call__(self, **sample):
+        import cv2
+        transformed = self.geometry(**sample)
+        if self.hsv is not None:
+            bgr = cv2.cvtColor(transformed["image"], cv2.COLOR_RGB2BGR)
+            transformed["image"] = cv2.cvtColor(self.hsv({"img": bgr})["img"], cv2.COLOR_BGR2RGB)
+        return transformed
 
 
 def _make_train_transforms(augmentation_cfg, enabled, size):
@@ -23,41 +42,14 @@ def _make_train_transforms(augmentation_cfg, enabled, size):
 
     bbox_params = A.BboxParams(format="pascal_voc", label_fields=["class_labels"],
                                min_visibility=0.0, clip=True)
-    transforms = online_geometry_transforms(size)
-    if enabled:
-        color = augmentation_cfg.color_jitter
-        transforms.append(A.ColorJitter(
-            brightness=float(color.brightness), contrast=float(color.contrast),
-            saturation=float(color.saturation), hue=float(color.hue), p=0.5,
-        ))
-        flip_probability = float(augmentation_cfg.horizontal_flip_probability)
-        if not 0.0 <= flip_probability <= 1.0:
-            raise ValueError("model.augmentation.horizontal_flip_probability must be in [0, 1]")
-        transforms.append(A.HorizontalFlip(p=flip_probability))
-        affine = augmentation_cfg.affine
-        translate = tuple(float(value) for value in affine.translate)
-        scale = tuple(float(value) for value in affine.scale)
-        if len(translate) != 2 or len(scale) != 2:
-            raise ValueError("Faster R-CNN affine translate/scale must have two values")
-        transforms.append(A.Affine(
-            rotate=(-float(affine.degrees), float(affine.degrees)),
-            translate_percent={"x": (-translate[0], translate[0]), "y": (-translate[1], translate[1])},
-            scale=(scale[0], scale[1]), p=0.5,
-        ))
-    return A.Compose(transforms, bbox_params=bbox_params)
+    return HSVLetterbox(A.Compose(online_geometry_transforms(size), bbox_params=bbox_params),
+                        augmentation_cfg, enabled)
 
 
 class TrafficSignDataset:
     """Online dataset adapter over raw images and original-coordinate boxes."""
 
     def __init__(self, data_root, subset, records, size=640, transforms=None):
-        import torch
-        from torchvision import tv_tensors
-        from torchvision.transforms.functional import to_tensor
-
-        self.torch = torch
-        self.to_tensor = to_tensor
-        self.tv_tensors = tv_tensors
         self.transforms = transforms
         self.root = resolve_data_root(data_root) / "traffic_train" / "images"
         self.subset = subset
@@ -69,6 +61,8 @@ class TrafficSignDataset:
         return len(self.records)
 
     def __getitem__(self, index):
+        import torch
+        from torchvision.transforms.functional import to_tensor
         record = self.records[index]
         image_path = self.root / record["file_name"]
         with Image.open(image_path) as opened:
@@ -82,22 +76,22 @@ class TrafficSignDataset:
                                (cx + bw / 2) * original_width, (cy + bh / 2) * original_height])
             labels_list.append(int(class_id) + 1)
         transformed = self.transforms(image=image, bboxes=boxes_xyxy, class_labels=labels_list)
-        image = self.to_tensor(transformed["image"])
+        image = to_tensor(transformed["image"])
         rows = [(*box, label) for box, label in zip(transformed["bboxes"], transformed["class_labels"])]
         if rows:
-            boxes = self.torch.tensor([row[:4] for row in rows], dtype=self.torch.float32)
-            labels = self.torch.tensor([row[4] for row in rows], dtype=self.torch.int64)
+            boxes = torch.tensor([row[:4] for row in rows], dtype=torch.float32)
+            labels = torch.tensor([row[4] for row in rows], dtype=torch.int64)
             area = (boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1])
         else:
-            boxes = self.torch.zeros((0, 4), dtype=self.torch.float32)
-            labels = self.torch.zeros((0,), dtype=self.torch.int64)
-            area = self.torch.zeros((0,), dtype=self.torch.float32)
+            boxes = torch.zeros((0, 4), dtype=torch.float32)
+            labels = torch.zeros((0,), dtype=torch.int64)
+            area = torch.zeros((0,), dtype=torch.float32)
         target = {
             "boxes": boxes,
             "labels": labels,
-            "image_id": self.torch.tensor(record["image_id"], dtype=self.torch.int64),
+            "image_id": torch.tensor(record["image_id"], dtype=torch.int64),
             "area": area,
-            "iscrowd": self.torch.zeros((len(rows),), dtype=self.torch.int64),
+            "iscrowd": torch.zeros((len(rows),), dtype=torch.int64),
         }
         target["area"] = ((target["boxes"][:, 2] - target["boxes"][:, 0])
                           * (target["boxes"][:, 3] - target["boxes"][:, 1]))
@@ -116,12 +110,14 @@ def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None):
     from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 
     try:
-        weights = getattr(FasterRCNN_ResNet50_FPN_V2_Weights, str(weights_name))
+        weights = (getattr(FasterRCNN_ResNet50_FPN_V2_Weights, str(weights_name))
+                   if weights_name is not None else None)
     except AttributeError as error:
         raise ValueError(f"Unsupported Faster R-CNN v2 weights: {weights_name}") from error
     inference_cfg = inference_cfg or {}
     model = fasterrcnn_resnet50_fpn_v2(
         weights=weights,
+        weights_backbone=None,
         min_size=size,
         max_size=size,
         box_score_thresh=float(inference_cfg.get("score_threshold", 0.001)),
@@ -171,13 +167,15 @@ def train(cfg):
 
     if cfg.resume:
         raise ValueError("Faster R-CNN resume is not implemented yet; start a new run")
-    validate_evaluation_config(
-        cfg.evaluation.inference, cfg.evaluation.small_object_area_cutoffs_px2
-    )
+    validate_inference_config(cfg.training_validation)
+    import numpy as np
+    random.seed(int(cfg.seed))
+    np.random.seed(int(cfg.seed))
+    torch.manual_seed(int(cfg.seed))
     prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
             **preparation_options(cfg.data))
     from src.data import read_annotations
-    image_records, _ = read_annotations(cfg.data.root,
+    image_records, names = read_annotations(cfg.data.root,
                                         annotation_csv=prepared_annotation_csv(cfg.data.root, cfg.data.prepared_dir))
     split_manifest = json.loads((Path(cfg.data.prepared_dir) / "split.json").read_text(encoding="utf-8"))
     subsets = {int(image_id): subset for subset, ids in split_manifest["splits"].items()
@@ -194,6 +192,13 @@ def train(cfg):
     train_dataset = TrafficSignDataset(
         cfg.data.root, "train", records, cfg.model.imgsz, transforms=train_transforms
     )
+    fraction = float(cfg.model.fraction)
+    if not 0 < fraction <= 1:
+        raise ValueError("model.fraction must be in (0, 1]")
+    if fraction < 1:
+        train_dataset.records = sorted(random.Random(int(cfg.seed)).sample(
+            train_dataset.records, max(1, int(len(train_dataset.records) * fraction))),
+            key=lambda record: record["image_id"])
     val_dataset = TrafficSignDataset(
         cfg.data.root, "val", records, cfg.model.imgsz,
         transforms=_make_train_transforms(cfg.model.augmentation, False, int(cfg.model.imgsz)),
@@ -215,17 +220,13 @@ def train(cfg):
     else:
         device = torch.device(f"cuda:{cfg.model.device}")
     use_amp = bool(cfg.model.amp and device.type == "cuda")
-    import random
-
-    random.seed(int(cfg.seed))
-    torch.manual_seed(int(cfg.seed))
     if device.type == "cuda":
         torch.cuda.manual_seed_all(int(cfg.seed))
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
     model = _build_model(
         int(cfg.model.imgsz), cfg.model.weights,
-        {key: cfg.evaluation.inference[key] for key in cfg.evaluation.inference},
+        dict(cfg.training_validation),
     ).to(device)
     optimizer_cfg = cfg.model.optimizer
     if str(optimizer_cfg.name).lower() != "adamw":
@@ -247,7 +248,7 @@ def train(cfg):
     scheduler = torch.optim.lr_scheduler.SequentialLR(
         optimizer, schedulers=[warmup, cosine], milestones=[int(scheduler_cfg.warmup_epochs)],
     )
-    scaler = torch.cuda.amp.GradScaler(enabled=use_amp)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     if int(cfg.tracking.checkpoint_every) < 1:
         raise ValueError("tracking.checkpoint_every must be positive")
 
@@ -288,7 +289,7 @@ def train(cfg):
                 "cosine_epochs": int(scheduler_cfg.cosine_epochs),
                 "eta_min": float(scheduler_cfg.eta_min),
             },
-            "inference": {key: cfg.evaluation.inference[key] for key in cfg.evaluation.inference},
+            "inference": dict(cfg.training_validation),
             "augmentation_enabled": bool(cfg.augmentation.enabled),
             "resolved_config": resolved_config,
             "seed": int(cfg.seed),
@@ -298,6 +299,8 @@ def train(cfg):
                            "size": int(cfg.model.imgsz), "letterbox": "centered"},
         },
     ) as run:
+        initialize_run(run_dir, cfg, run)
+        history = []
         for epoch in range(int(cfg.model.epochs)):
             model.train()
             loss_sum, steps = 0.0, 0
@@ -321,6 +324,9 @@ def train(cfg):
             predictions = _predict(model, val_loader, val_dataset, device)
             ap50, ap50_95 = evaluate_coco_predictions(dataset_gt, predictions)
             mean_loss = loss_sum / max(steps, 1)
+            history.append({"epoch": epoch + 1, "train/loss": mean_loss, "val/AP50": ap50,
+                            "val/AP50_95": ap50_95, "lr": optimizer.param_groups[0]["lr"]})
+            write_csv(run_dir / "results.csv", history)
             run.log({
                 "epoch": epoch + 1,
                 "train/loss": mean_loss,
@@ -332,7 +338,7 @@ def train(cfg):
             improved = ap50_95 > best_ap
             if improved:
                 best_ap, best_epoch, stale_epochs = ap50_95, epoch + 1, 0
-                torch.save({"model": model.state_dict(), "epoch": epoch + 1,
+                torch.save({"model": model.state_dict(), "names": names, "epoch": epoch + 1,
                             "best_ap50_95": best_ap}, weights_dir / "best.pt")
             else:
                 stale_epochs += 1
@@ -353,17 +359,7 @@ def train(cfg):
                 break
 
         best_checkpoint = weights_dir / "best.pt"
-        checkpoint = torch.load(best_checkpoint, map_location=device, weights_only=False)
-        model.load_state_dict(checkpoint["model"])
-        predictions = _predict(model, val_loader, val_dataset, device)
-        ap50, ap50_95 = evaluate_coco_predictions(dataset_gt, predictions)
-        run.log({"best/epoch": best_epoch, "best/AP50": ap50, "best/AP50_95": ap50_95})
-        log_small_object_metrics(
-            dataset_gt, predictions, run_dir / "small_object_metrics.csv", run,
-            area_cutoffs=cfg.evaluation.small_object_area_cutoffs_px2,
-        )
-        artifact = wandb.Artifact(f"{run.id}-model", type="model",
-                                  metadata={"best_epoch": best_epoch, "AP50_95": ap50_95})
-        artifact.add_file(str(best_checkpoint), name="best.pt")
-        run.log_artifact(artifact, aliases=["best"])
+        run.log({"best/epoch": best_epoch, "best/AP50_95": best_ap})
+        manifest = publish_best(run_dir, best_checkpoint, run, cfg.tracking.mode == "online")
+        print(f"Best artifact: {manifest['artifact_uri']}")
     print(f"Best Faster R-CNN checkpoint: {weights_dir / 'best.pt'}")

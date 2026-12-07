@@ -220,7 +220,7 @@ This also works in a new Kaggle session. Analysis caches the immutable W&B model
 
 Evaluation batch defaults to 1 independently of training. Native AP uses confidence 0.001. Operating micro-P/R/F1 use evaluation.conf=0.25 and evaluation.match_iou=0.5. Matching IoU differs from NMS IoU. Ultralytics AP and supplemental COCO AP are labeled separately.
 
-Small-object evaluation is a separate command; `evaluate.py` now writes overall metrics only. Both commands read the same `evaluation.*` runtime settings. Training and Faster R-CNN compatibility settings are unchanged.
+Small-object evaluation is a separate command; `evaluate.py` now writes overall metrics only. Both commands read the same `evaluation.*` runtime settings and support YOLO and Faster R-CNN artifacts.
 
 ### Small signs and visual comparisons
 
@@ -233,7 +233,7 @@ python small_evaluate.py \
   evaluation.split=val evaluation.device=0 evaluation.batch_size=1
 ```
 
-This runs independently of `evaluate.py`. In the notebook, run the **Small-sign metrics** cell immediately after **Evaluate in a new session**; both use `EVALUATION_ARGS` from setup. After setup and declaring the checkpoint/run directory, the small-sign cell alone produces the report. ZIP packaging remains in the existing Export cell.
+This runs independently of `evaluate.py`. In the notebook, run the **Small-sign metrics** cell immediately after **Evaluate in a new session**; its `evaluation.*` overrides are listed inline so they can be edited independently of the evaluate cell. After setup, fill in RUN_NAME and ARTIFACT_URI at the top of the small-sign cell; it sets RUN_DIR itself and produces the report without running the evaluate cell. ZIP packaging remains in the existing Export cell.
 
 The report includes **mAP50, mAP50-95 and operating recall** for GT areas `<128`, `<256`, `<512`, `<1024 px^2` in original images. The main result is `<1024`. AP uses `evaluation.inference.score_threshold` (default 0.001) and COCO maxDets=100; operating recall uses `evaluation.conf` and `evaluation.match_iou` (0.25/0.5). Empty groups are N/A. Recall is also plotted for disjoint area bins. Size is based on the original GT boxes, independently of inference resizing/tiling.
 
@@ -466,7 +466,17 @@ Diagnostics exports all error overlays and up to 30 deterministic error-free sam
 
 `class_error_summary.csv` contains mutually exclusive GT outcomes and rates per true class (empty support = N/A in HTML), plus extra/duplicate counts by predicted class and standard TP/FP/FN. `errors.csv` includes flags, IoU, confidence, coordinates and GT size. `class_confusions.csv` includes wrong-class pairs, including combined errors. `error_examples.csv` selects up to `diagnostic.examples_per_error=5` images per class/error type in filename order. Rerun export to see these tables, plots and example galleries in HTML. A localization or class error is one diagnostic event but contributes one FP plus one FN to evaluation counts. Evaluation matching is unchanged. Legacy diagnostic.checkpoint commands remain supported.
 
-The notebook includes optional predict.py commands for public-test images; these have no AP metrics. Faster R-CNN remains a separate optional baseline with its existing native evaluation. The new analysis workflow supports YOLO only.
+The notebooks include optional predict.py commands for public-test images; these have no AP metrics. Both YOLO and Faster R-CNN support the W&B analysis workflow.
+
+## Faster R-CNN on Kaggle
+
+Use [notebooks/kaggle_fasterrcnn_pipeline.ipynb](notebooks/kaggle_fasterrcnn_pipeline.ipynb) for Faster R-CNN ResNet50-FPN v2 pretrained on COCO. It preserves the dataset cleaning, reviewed-label options and fixed train/val/test manifest from the YOLO notebook. Defaults: centered letterbox **640x640**, **20 epochs maximum**, patience 10, batch 2 on GPU 0, AMP, AdamW lr `1e-4` / weight decay `1e-4`, warmup 3 epochs + cosine 17 epochs. Reduce `TRAIN_BATCH` to 1 if needed. Torch and torchvision must be a compatible pair; preflight checks CUDA and the torchvision NMS operator.
+
+Only train images receive the pinned Ultralytics `RandomHSV` augmentation (`hsv_h=0.015`, `hsv_s=0.2`, `hsv_v=0.4`), with correct RGB/BGR conversion. There are no flips, affine transforms, mosaic or tiling. Validation and test use deterministic letterbox only. Set `RUN_SMOKE=True` for the optional 2-epoch run on a seeded 2% train subset; full validation is retained. Faster R-CNN optimizer resume is not implemented.
+
+Run setup/preflight, prepare, train, then select the artifact. Evaluate, Small-sign metrics, Diagnostics, Tuning, Predict and Export run separately. In a fresh Kaggle session, skip training, fill in the versioned artifact URI and source run name in the artifact-selection cell, then execute the desired analysis cell. New artifacts contain best weights, class names, config, environment and split/annotation context. For direct CLI use, add `model=fasterrcnn`; artifacts with complete context also restore the backend automatically. Older weights-only artifacts still require explicit backend selection and cannot verify training membership.
+
+Faster R-CNN evaluation exports COCO AP50/AP50:95, per-class AP and COCO PR at IoU 0.50, alongside the existing operating P/R/F1, confidence curves and confusion matrix. Reports label COCO and Ultralytics metrics separately, and remain compatible with older YOLO reports. Small-sign metrics use **original-image area**, not 640-pixel resized area. Reuse a YOLO `small_evaluation.sample_manifest` or `small_evaluation.compare_to` to inspect the same six images and crops when dataset, split and labels match. `evaluation.device=[0,1]`, `diagnostic.device=[0,1]` and `tuning.device=[0,1]` shard analysis images across GPUs; training uses a single GPU. All Faster R-CNN stages require `tile=false`.
 
 ## Export and view offline
 

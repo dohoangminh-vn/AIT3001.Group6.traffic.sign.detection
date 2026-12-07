@@ -98,11 +98,12 @@ def _plot(path, title, labels, series, xlabel="", ylabel="", bars=False, selecte
 
 
 def _evaluation_plots(directory):
+    source = read_json(directory / "metrics.json").get("ap_source", "ultralytics")
     operating = {row["class_id"]: row for row in rows(directory / "operating_metrics.csv")}
     ap = rows(directory / "class_ap.csv")
     if ap:
         labels = [f"{row['class_name']} (n={operating.get(row['class_id'], {}).get('gt_count', '?')})" for row in ap]
-        _plot(directory / "class_ap.png", "AP by class — Ultralytics", labels,
+        _plot(directory / "class_ap.png", f"AP by class — {source}", labels,
               {"AP50": [number(row["ap50"]) for row in ap], "AP50:95": [number(row["ap50_95"]) for row in ap]}, ylabel="AP", bars=True)
     native = defaultdict(lambda: defaultdict(list))
     axes = {}
@@ -112,7 +113,7 @@ def _evaluation_plots(directory):
     for curve, classes in native.items():
         filename = re.sub(r"[^a-zA-Z0-9_-]", "_", curve)
         points = next(iter(classes.values()))
-        _plot(directory / f"{filename}.png", f"{curve} — Ultralytics (class curves)",
+        _plot(directory / f"{filename}.png", f"{curve} — {source} (class curves)",
               [point[0] for point in points], {name: [point[1] for point in values] for name, values in classes.items()}, *axes[curve])
     confidence = rows(directory / "confidence_metrics.csv")
     if confidence:
@@ -312,10 +313,12 @@ def render_report(root):
             if key.startswith("evaluation"):
                 _evaluation_plots(directory)
                 summary = read_json(directory / "metrics.json")
-                cards = {"mAP50": summary["ultralytics"]["map50"], "mAP50:95": summary["ultralytics"]["map50_95"],
+                ap = summary.get("ap", summary.get("ultralytics", {}))
+                cards = {"mAP50": ap["map50"], "mAP50:95": ap["map50_95"],
                          **{name: summary["operating"][name] for name in ("precision", "recall", "f1")}}
                 content += '<div class="cards">' + ''.join(
                     f'<div class="card"><span>{esc(label)}</span><strong>{value:.3f}</strong></div>' for label, value in cards.items()) + '</div>'
+                content += f'<p>AP source: {esc(summary.get("ap_source", "ultralytics"))}</p>'
                 subset = summary.get("evaluation_split", "val")
                 content += f'<p>Evaluation split: {esc(subset)}; images: {summary.get("evaluation_images", summary.get("validation_images", "N/A"))}; operating confidence: {summary["confidence"]}; matching IoU: {summary.get("match_iou", "N/A")}</p>'
                 if summary.get("previously_used_for_model_selection"):
@@ -363,7 +366,7 @@ def render_report(root):
                 content = ''.join(figure(path) for path in charts) + content
         sections.append(f'<section><h2>{esc(title)}</h2>{content}</section>')
     for prefix, _, (baseline, tuned) in _evaluation_pairs(root, manifest):
-        comparison = [{"variant": label, **data["ultralytics"], **data["operating"]} for label, data in (("baseline", baseline), ("tuned", tuned))]
+        comparison = [{"variant": label, **data.get("ap", data.get("ultralytics", {})), **data["operating"]} for label, data in (("baseline", baseline), ("tuned", tuned))]
         write_csv(root / prefix / "comparison.csv", comparison)
         for metrics, filename in ((("precision", "recall", "f1"), "comparison_scores.png"), (("fp", "fn"), "comparison_errors.png")):
             path = root / prefix / filename

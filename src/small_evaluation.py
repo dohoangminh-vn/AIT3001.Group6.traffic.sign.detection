@@ -318,9 +318,8 @@ def run_small_evaluation(cfg):
             records, names = collect_predictions_multi_gpu(checkpoint, data_yaml, cfg, confidence,
                 evaluation.inference.nms_iou, evaluation, evaluation.inference.max_detections)
         else:
-            from ultralytics import YOLO, settings
-            settings.update({"wandb": False})
-            model = YOLO(str(checkpoint))
+            from src.inference import load_model
+            model = load_model(checkpoint, cfg.model.backend)
             records, names = collect_predictions(model, data_yaml, cfg, confidence,
                 evaluation.inference.nms_iou, evaluation, evaluation.inference.max_detections)
             del model

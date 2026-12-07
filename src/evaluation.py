@@ -1,4 +1,4 @@
-"""Overall YOLO evaluation with shared CPU operating-point and COCO metrics."""
+"""Overall detection evaluation with shared CPU operating-point and COCO metrics."""
 
 import math
 from pathlib import Path
@@ -45,30 +45,33 @@ def run_evaluation(cfg):
         actual_split = read_json(Path(data_yaml).parent / "split.json")
         if not actual_split["splits"].get(subset):
             raise ValueError(f"Dataset has no requested evaluation split: {subset}")
-        from ultralytics import YOLO, settings
-        settings.update({"wandb": False})
-        model = YOLO(str(checkpoint))
-        # Native AP/curves are computed first; no training model exists in this process.
-        native = model.val(
-            split=subset,
-            data=str(data_yaml), imgsz=int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), batch=native_batch_size,
-            device=int(ultralytics_device) if ultralytics_device.isdigit() else ultralytics_device,
-            half=bool(cfg.evaluation.amp) and ultralytics_device != "cpu",
-            conf=ap_confidence, iou=float(cfg.evaluation.inference.nms_iou), tile=cfg.evaluation.tile,
-            max_det=int(cfg.evaluation.inference.max_detections), workers=int(cfg.evaluation.workers),
-            plots=False, verbose=False, project=str(output), name="native", exist_ok=True,
-        )
-        _, _, names = _load_dataset(data_yaml, split=subset)
-        native_scores = _save_native_metrics(native, names, output)
-        # Run the two inference passes with independent GPU lifetimes. Ultralytics
-        # validation can retain CUDA allocations until its predictor/results are
-        # collected, leaving too little VRAM for the subsequent streamed pass.
-        del native, model
+        from src.inference import load_model
         import gc
         import torch
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        native_scores = None
+        if cfg.model.backend == "yolo":
+            from ultralytics import YOLO, settings
+            settings.update({"wandb": False})
+            model = YOLO(str(checkpoint))
+            # Native AP/curves are computed first; no training model exists in this process.
+            native = model.val(
+                split=subset,
+                data=str(data_yaml), imgsz=int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), batch=native_batch_size,
+                device=int(ultralytics_device) if ultralytics_device.isdigit() else ultralytics_device,
+                half=bool(cfg.evaluation.amp) and ultralytics_device != "cpu",
+                conf=ap_confidence, iou=float(cfg.evaluation.inference.nms_iou), tile=cfg.evaluation.tile,
+                max_det=int(cfg.evaluation.inference.max_detections), workers=int(cfg.evaluation.workers),
+                plots=False, verbose=False, project=str(output), name="native", exist_ok=True,
+            )
+            _, _, names = _load_dataset(data_yaml, split=subset)
+            native_scores = _save_native_metrics(native, names, output)
+            # Run the two inference passes with independent GPU lifetimes. Ultralytics
+            # validation can retain CUDA allocations until its predictor/results are
+            # collected, leaving too little VRAM for the subsequent streamed pass.
+            del native, model
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         prediction_confidence = min(ap_confidence, float(cfg.evaluation.conf))
         if len(devices) > 1:
             records, names = collect_predictions_multi_gpu(
@@ -77,7 +80,7 @@ def run_evaluation(cfg):
                 cfg.evaluation.inference.max_detections,
             )
         else:
-            model = YOLO(str(checkpoint))
+            model = load_model(checkpoint, cfg.model.backend)
             records, names = collect_predictions(model, data_yaml, cfg, prediction_confidence,
                                                  cfg.evaluation.inference.nms_iou, cfg.evaluation,
                                                  cfg.evaluation.inference.max_detections)
@@ -100,7 +103,12 @@ def run_evaluation(cfg):
         write_csv(output / "confidence_metrics.csv", curve)
         dataset, _ = _load_validation_ground_truth(cfg.data.root, cfg.data.prepared_dir, subset=subset)
         coco_predictions = coco_predictions_from_records(dataset, records, ap_confidence)
-        coco50, coco95 = evaluate_coco_predictions(dataset, coco_predictions)
+        if cfg.model.backend == "fasterrcnn":
+            from src.evaluation_common import save_coco_metrics
+            coco50, coco95 = save_coco_metrics(dataset, coco_predictions, names, output)
+            native_scores = {"map50": coco50, "map50_95": coco95}
+        else:
+            coco50, coco95 = evaluate_coco_predictions(dataset, coco_predictions)
         source = read_json(analysis_manifest_path(root, cfg))
         summary = {"run_name": source["run_name"], "artifact_uri": source["artifact_uri"],
                    "annotation_preparation": source.get("annotation_preparation", {}),
@@ -113,13 +121,16 @@ def run_evaluation(cfg):
                    "previously_used_for_model_selection": (bool(
                        set(actual_split["splits"][subset]) & set(expected["splits"].get("val", [])))
                        if expected is not None else None),
-                   "ultralytics": native_scores,
+                   "backend": cfg.model.backend, "ap_source": "coco" if cfg.model.backend == "fasterrcnn" else "ultralytics",
+                   "ap": native_scores,
                    "coco": {"ap50": coco50, "ap50_95": coco95}, "operating": totals,
                    "confidence": float(cfg.evaluation.conf), "ap_confidence": ap_confidence,
                    "match_iou": float(cfg.evaluation.match_iou), "nms_iou": float(cfg.evaluation.inference.nms_iou),
                    "imgsz": int(getattr(cfg.evaluation, "imgsz", cfg.model.imgsz)), "tile": cfg.evaluation.tile,
                    "max_detections": int(cfg.evaluation.inference.max_detections),
                    "matching": "Same-class IoU matching first; class mistakes count as FP plus FN; operating scores are micro averages."}
+        if cfg.model.backend == "yolo":
+            summary["ultralytics"] = native_scores
         if subset == "val":
             summary["validation_images"] = len(records)  # Compatibility with existing val consumers.
         write_json(output / "metrics.json", summary)
@@ -144,14 +155,13 @@ def run_predictions(cfg):
         images = sorted(path for path in source.glob("*") if path.suffix.lower() in {".png", ".jpg", ".jpeg"})
         if not images:
             raise ValueError(f"No public-test images found at {source}")
-        from ultralytics import YOLO, settings
-        settings.update({"wandb": False})
-        model = YOLO(str(checkpoint))
+        from src.inference import load_model
+        model = load_model(checkpoint, cfg.model.backend)
         results = model.predict(
             source=[str(path) for path in images], stream=True, save=False, verbose=False,
             imgsz=int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)), conf=float(cfg.diagnostic.conf),
             iou=float(cfg.diagnostic.nms_iou), max_det=int(cfg.diagnostic.max_detections),
-            device=cfg.diagnostic.device, batch=int(cfg.diagnostic.batch_size), tile=cfg.diagnostic.tile,
+            device=_device_ids(cfg.diagnostic.device)[0], batch=int(cfg.diagnostic.batch_size), tile=cfg.diagnostic.tile,
             half=bool(cfg.diagnostic.amp) and str(cfg.diagnostic.device) != "cpu",
         )
         for path, result in zip(images, results, strict=True):

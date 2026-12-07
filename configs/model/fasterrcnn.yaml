@@ -1,8 +1,9 @@
 backend: fasterrcnn
 weights: COCO_V1
 imgsz: ${data.image_size}
-batch_size: 4
-epochs: 75
+batch_size: 2
+fraction: 1.0
+epochs: 20
 patience: 10
 device: 0
 amp: true
@@ -14,16 +15,9 @@ optimizer:
 scheduler:
   warmup_epochs: 3
   warmup_start_factor: 0.1
-  cosine_epochs: 72
+  cosine_epochs: 17
   eta_min: 0.000001
 augmentation:
-  color_jitter:
-    brightness: 0.1
-    contrast: 0.1
-    saturation: 0.1
-    hue: 0.02
-  affine:
-    degrees: 5.0
-    translate: [0.02, 0.02]
-    scale: [0.9, 1.1]
-  horizontal_flip_probability: 0.0
+  hsv_h: 0.015
+  hsv_s: 0.2
+  hsv_v: 0.4

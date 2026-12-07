@@ -242,8 +242,8 @@ def resolve_analysis(cfg, section="evaluation"):
     else:
         expected = None
 
-    if cfg.model.backend != "yolo":
-        raise ValueError("Post-training analysis currently supports YOLO only")
+    if cfg.model.backend not in {"yolo", "fasterrcnn"}:
+        raise ValueError(f"Unsupported analysis backend: {cfg.model.backend}")
 
     manifest = read_json(manifest_path) if manifest_path.is_file() else {}
     manifest.setdefault("run_name", run_name)
