@@ -370,11 +370,18 @@ class FasterRCNNTests(unittest.TestCase):
         notebook = read_json("notebooks/kaggle_fasterrcnn_pipeline.ipynb")
         namespace = {key: Path("/kaggle/working") for key in ["DATA_ROOT", "PREPARED_DIR", "OUTPUT_ROOT", "RUN_DIR", "EXPORT_DIR"]}
         namespace.update(MODEL_RECIPE="fasterrcnn", RUN_LABEL="test", TRAIN_BATCH=2,
-                         TRACKING_MODE="online", EVAL_SPLIT="val", ARTIFACT_URI="wandb://team/project/run_abc_model:v0",
+                         TRACKING_MODE="online", EVAL_SPLIT="val", EVALUATION_GROUND_TRUTH="clean",
+                         EVALUATION_DATA_ARGS=["data.same_class_merge_iou=0.5"],
+                         ARTIFACT_URI="wandb://team/project/run_abc_model:v0",
                          TUNED_CONF=.25, TUNED_MATCH_IOU=.5, TUNED_NMS_IOU=.75,
                          DATA_CLEANING_ARGS=["data.same_class_merge_iou=0.5"], DATA_SPLIT_ARGS=[],
                          analysis_prepared_dir=lambda uri: Path("/kaggle/working/analysis"),
                          sys=SimpleNamespace(executable="python"))
+        setup = ast.parse("".join(notebook["cells"][1]["source"]))
+        evaluation_args = next(node.value for node in setup.body if isinstance(node, ast.Assign)
+                               and any(isinstance(target, ast.Name) and target.id == "EVALUATION_ARGS"
+                                       for target in node.targets))
+        namespace["EVALUATION_ARGS"] = eval(compile(ast.Expression(evaluation_args), "<evaluation args>", "eval"), namespace)
         count = 0
         with initialize_config_dir(config_dir=str(Path("configs").resolve()), version_base="1.3"):
             for item in notebook["cells"]:
@@ -397,6 +404,49 @@ class FasterRCNNTests(unittest.TestCase):
                         compose(config_name="config", overrides=command[2:])
                         count += 1
         self.assertGreaterEqual(count, 8)
+
+    def test_notebook_passes_selected_review_to_overall_and_small_evaluation(self):
+        import contextlib
+        import io
+        notebook = read_json("notebooks/kaggle_fasterrcnn_pipeline.ipynb")
+        cells = {item["id"]: "".join(item["source"]) for item in notebook["cells"]}
+        setup = cells["c2c6edcb"]
+        data_setup = setup[setup.index("PREPARED_TAG ="):setup.index("OUTPUT_ROOT =")]
+        args_node = next(node for node in ast.parse(setup).body if isinstance(node, ast.Assign)
+                         and any(isinstance(target, ast.Name) and target.id == "EVALUATION_ARGS"
+                                 for target in node.targets))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for stage, filename in [("evaluation", "evaluate_run_manifest.json"),
+                                    ("small_evaluation", "small_evaluate_run_manifest.json")]:
+                write_json(root / filename, {"stages": {f"{stage}/val/baseline": {
+                    "status": "complete", "path": stage}}})
+            write_json(root / "evaluation/metrics.json", {"ground_truth_source": "clean"})
+            for mode in ("clean", "artifact"):
+                with self.subTest(mode=mode):
+                    calls = []
+                    namespace = dict(Path=Path, json=json, REPO_DIR=root, SAME_CLASS_MERGE_IOU=.5,
+                                     ANNOTATION_CORRECTIONS="review/decisions.csv",
+                                     SPLIT_MANIFEST="fixed.json", EVALUATION_GROUND_TRUTH=mode,
+                                     EVAL_SPLIT="val", ARTIFACT_URI="wandb://team/project/run_abc_model:v0",
+                                     RUN_DIR=root, DATA_ROOT=root, TRACKING_MODE="offline",
+                                     sys=SimpleNamespace(executable="python"))
+                    exec(data_setup, namespace)
+                    namespace["analysis_prepared_dir"] = lambda uri: root / "cache"
+                    namespace["run_command"] = lambda args, stage: calls.append(args)
+                    exec(compile(ast.Module(body=[args_node], type_ignores=[]), "<settings>", "exec"), namespace)
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        exec(cells["741a6b17"], namespace)
+                        exec(cells["5d9e3706"], namespace)
+                    self.assertIn(f"evaluation.ground_truth={mode}", calls[0])
+                    self.assertIn(f"small_evaluation.ground_truth={mode}", calls[1])
+                    for command in calls:
+                        self.assertIn(f"data.split_manifest={(root / 'fixed.json').as_posix()}", command)
+                        correction = f"data.annotation_corrections={(root / 'review/decisions.csv').as_posix()}"
+                        if mode == "clean":
+                            self.assertIn(correction, command)
+                        else:
+                            self.assertNotIn(correction, command)
 
 
 if __name__ == "__main__":

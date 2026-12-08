@@ -169,10 +169,10 @@ def _merge_source_config(cfg, saved):
 def resolve_analysis(cfg, section="evaluation"):
     """Download an immutable W&B model version and recover available context."""
     clean_annotations = None
-    if section == "small_evaluation":
-        mode = OmegaConf.select(cfg, "small_evaluation.ground_truth", default="artifact")
+    if section in {"evaluation", "small_evaluation"}:
+        mode = OmegaConf.select(cfg, f"{section}.ground_truth", default="artifact")
         if mode not in {"artifact", "clean"}:
-            raise ValueError("small_evaluation.ground_truth must be artifact or clean")
+            raise ValueError(f"{section}.ground_truth must be artifact or clean")
         if mode == "clean":
             clean_annotations = {key: OmegaConf.select(cfg, f"data.{key}")
                                  for key in ("same_class_merge_iou", "annotation_corrections")}
@@ -272,8 +272,8 @@ def resolve_analysis(cfg, section="evaluation"):
         raise ValueError("This analysis directory already contains results for different weights; choose another analysis.run_dir")
     manifest.update(identity)
     manifest["context_source"] = "artifact" if has_context else "current_config_with_missing_artifact_context"
-    if section == "small_evaluation":
-        manifest["ground_truth_source"] = OmegaConf.select(cfg, "small_evaluation.ground_truth", default="artifact")
+    if section in {"evaluation", "small_evaluation"}:
+        manifest["ground_truth_source"] = OmegaConf.select(cfg, f"{section}.ground_truth", default="artifact")
         manifest["training_annotation_preparation"] = (
             expected.get("preparation", {}) if expected is not None
             else source_manifest.get("annotation_preparation"))
@@ -290,6 +290,31 @@ def resolve_analysis(cfg, section="evaluation"):
             "as explicit evaluation.* or diagnostic.* overrides"
         )
     return cfg, root, checkpoint, expected
+
+
+def clean_evaluation_config(cfg, checkpoint_sha256, *, cache_tag="evaluation"):
+    """Isolate prepared labels by checkpoint and the explicitly requested GT inputs."""
+    from src.annotation_corrections import load_corrections
+    from src.data import resolve_data_root
+    cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+    split = OmegaConf.select(cfg, "data.split_manifest")
+    if not split or not Path(str(split)).expanduser().is_file():
+        raise ValueError("Clean ground truth requires an existing data.split_manifest")
+    corrections = cfg.data.annotation_corrections
+    if cfg.data.same_class_merge_iou is None and corrections is None:
+        raise ValueError("Clean ground truth requires a cleaning threshold or annotation corrections")
+    signature = {
+        "checkpoint_sha256": checkpoint_sha256,
+        "source_csv": sha256(resolve_data_root(cfg.data.root) / "traffic_train" / "annotation.csv"),
+        "split": sha256(Path(str(split)).expanduser()),
+        "same_class_merge_iou": cfg.data.same_class_merge_iou,
+        "corrections": load_corrections(corrections)["identity"] if corrections else None,
+        "seed": cfg.seed, "val_fraction": cfg.data.val_fraction,
+    }
+    digest = hashlib.sha256(json.dumps(signature, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    base = Path(cfg.data.prepared_dir).expanduser().resolve()
+    cfg.data.prepared_dir = str(base.with_name(f"{base.name}-{cache_tag}-clean-{digest[:16]}"))
+    return cfg
 
 
 def prepare_analysis(cfg, expected, *, ground_truth="artifact"):
@@ -337,7 +362,9 @@ def prepare_analysis(cfg, expected, *, ground_truth="artifact"):
     manifest = read_json(manifest_path)
     manifest["validation_split_sha256"] = split_hash(actual)
     manifest["annotation_preparation"] = actual["preparation"]
-    if clean or OmegaConf.select(cfg, "analysis.manifest_name") == "small_evaluate_run_manifest.json":
+    if clean or OmegaConf.select(cfg, "analysis.manifest_name") in {
+        "evaluate_run_manifest.json", "small_evaluate_run_manifest.json",
+    }:
         manifest["ground_truth_source"] = ground_truth
         manifest["evaluation_annotation_preparation"] = actual["preparation"]
     manifest["train_membership_verified"] = expected is not None and "train" in expected["splits"]

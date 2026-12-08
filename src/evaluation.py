@@ -3,7 +3,7 @@
 import math
 from pathlib import Path
 
-from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, split_hash, write_csv, write_json
+from src.analysis import analysis_manifest_path, analysis_stage, clean_evaluation_config, prepare_analysis, read_json, resolve_analysis, split_hash, write_csv, write_json
 from src.diagnostics import _load_dataset
 from src.evaluation_common import (
     _device_ids, _load_validation_ground_truth, collect_predictions, collect_predictions_multi_gpu,
@@ -29,6 +29,10 @@ def _save_native_metrics(result, names, output):
 
 def run_evaluation(cfg):
     cfg, root, checkpoint, expected = resolve_analysis(cfg)
+    mode = cfg.evaluation.get("ground_truth", "artifact")
+    if mode == "clean":
+        source = read_json(analysis_manifest_path(root, cfg))
+        cfg = clean_evaluation_config(cfg, source["checkpoint_sha256"])
     with analysis_stage(root, "evaluation", cfg) as output:
         validate_inference_config(cfg.evaluation.inference)
         if not 0 <= float(cfg.evaluation.conf) <= 1 or not 0 < float(cfg.evaluation.match_iou) <= 1:
@@ -40,7 +44,7 @@ def run_evaluation(cfg):
         # actually shards images and runs workers on every selected GPU.
         ultralytics_device = devices[0]
         native_batch_size = max(1, math.ceil(int(cfg.evaluation.batch_size) / len(devices)))
-        data_yaml = prepare_analysis(cfg, expected)
+        data_yaml = prepare_analysis(cfg, expected, ground_truth=mode)
         subset = str(cfg.evaluation.split)
         actual_split = read_json(Path(data_yaml).parent / "split.json")
         if not actual_split["splits"].get(subset):
@@ -111,6 +115,11 @@ def run_evaluation(cfg):
             coco50, coco95 = evaluate_coco_predictions(dataset, coco_predictions)
         source = read_json(analysis_manifest_path(root, cfg))
         summary = {"run_name": source["run_name"], "artifact_uri": source["artifact_uri"],
+                   "ground_truth_source": mode,
+                   "training_annotation_preparation": source.get("training_annotation_preparation",
+                       expected.get("preparation", {}) if expected is not None else None),
+                   "evaluation_annotation_preparation": source.get("evaluation_annotation_preparation",
+                       source.get("annotation_preparation", {})),
                    "annotation_preparation": source.get("annotation_preparation", {}),
                    "source_run_id": source["run_id"], "source_wandb_url": source.get("wandb_url"),
                    "checkpoint_sha256": source["checkpoint_sha256"], "validation_split_sha256": source["validation_split_sha256"],

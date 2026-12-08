@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 from omegaconf import OmegaConf
 
 from src.analysis import (
-    analysis_manifest_path, analysis_stage, prepare_analysis, read_json,
+    analysis_manifest_path, analysis_stage, clean_evaluation_config, prepare_analysis, read_json,
     resolve_analysis, sha256, split_hash, write_csv, write_json,
 )
 from src.diagnostics import (
@@ -82,21 +82,7 @@ def _validate(cfg):
 
 def _clean_config(cfg, checkpoint_sha256):
     """Use a separate content-addressed cache; leave the requested/raw cache intact."""
-    from src.annotation_corrections import load_corrections
-    from src.data import resolve_data_root
-    cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
-    corrections = cfg.data.annotation_corrections
-    signature = {
-        "checkpoint_sha256": checkpoint_sha256,
-        "source_csv": sha256(resolve_data_root(cfg.data.root) / "traffic_train" / "annotation.csv"),
-        "split": sha256(Path(str(cfg.data.split_manifest)).expanduser()),
-        "same_class_merge_iou": cfg.data.same_class_merge_iou,
-        "corrections": load_corrections(corrections)["identity"] if corrections else None,
-        "seed": cfg.seed, "val_fraction": cfg.data.val_fraction,
-    }
-    base = Path(cfg.data.prepared_dir).expanduser().resolve()
-    cfg.data.prepared_dir = str(base.with_name(f"{base.name}-small-clean-{_digest(signature)[:16]}"))
-    return cfg
+    return clean_evaluation_config(cfg, checkpoint_sha256, cache_tag="small")
 
 
 def small_error_events(records, names, confidence, match_iou, minimum_iou, cutoff):

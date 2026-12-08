@@ -613,6 +613,30 @@
     }
     .note-strip strong { color: var(--ink-main); }
 
+    /* EDA evidence from the original annotations, before overlap cleaning */
+    .overlap-summary { flex: 1; grid-template-columns: 1.25fr 1fr; }
+    .overlap-summary table.acad { font-size: 16px; }
+    .overlap-summary table.acad th, .overlap-summary table.acad td { padding: 15px 12px; }
+    .overlap-summary .overlap-count { font-size: 27px; font-weight: 800; color: var(--primary); }
+    .overlap-method { display: flex; flex-direction: column; gap: 15px; }
+    .overlap-method p { font-size: 15px; line-height: 1.5; color: var(--ink-muted); }
+    .overlap-method strong { color: var(--ink-main); }
+    .overlap-source { font-size: 11px; color: var(--ink-soft); line-height: 1.4; flex-shrink: 0; }
+    .overlap-cases { flex: 1; min-height: 0; }
+    .overlap-case { display: flex; flex-direction: column; gap: 7px; min-height: 0; }
+    .overlap-case h3 { font-size: 16px; font-weight: 700; }
+    .overlap-case h3 span { float: right; color: var(--primary); font-variant-numeric: tabular-nums; }
+    .overlap-image {
+      display: flex; flex: 1; min-height: 0; width: 100%; padding: 0;
+      border: 1px solid var(--border); border-radius: 6px; background: var(--bg-subtle);
+      cursor: zoom-in; overflow: hidden; align-items: center; justify-content: center;
+    }
+    .overlap-image:hover, .overlap-image:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .overlap-image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+    .overlap-caption { font-size: 12px; color: var(--ink-muted); line-height: 1.45; }
+    .box-a { color: #0369a1; font-weight: 700; }
+    .box-b { color: #be185d; font-weight: 700; }
+
     @media print {
       @page { size: 1280px 720px; margin: 0; }
       html, body { background: #ffffff; overflow: visible; height: auto; }
@@ -728,7 +752,7 @@
     <section class="slide" data-title="EDA: Lớp & Kích thước">
       <div class="slide-header">
         <div class="header-top">
-          <h2 class="slide-h">Khám phá dữ liệu: Lớp &amp; Kích thước</h2>
+          <h2 class="slide-h">Dữ liệu sau làm sạch: Lớp &amp; Kích thước</h2>
           <span class="eyebrow">02 · EDA</span>
         </div>
         <div class="takeaway">
@@ -775,7 +799,96 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 4: EDA PART 2 - DATA ERRORS & CLEANING ==================== -->
+    <!-- ==================== SLIDE 4: EDA OVERLAP STATISTICS ==================== -->
+    <section class="slide" data-title="EDA: Box chồng lấn tại IoU ≥ 0,50">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">EDA nhãn gốc: Box chồng lấn tại IoU ≥ 0,50</h2>
+          <span class="eyebrow">02 · EDA</span>
+        </div>
+        <div class="takeaway">Kiểm tra các cặp box trong <strong>cùng một ảnh</strong>, tách theo cùng class và khác class để tìm ứng viên trùng box hoặc xung đột nhãn.</div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2 overlap-summary">
+          <div class="card white">
+            <div class="card-title">Kết quả sàng lọc với cùng ngưỡng IoU</div>
+            <table class="acad">
+              <thead><tr><th>Loại cặp box</th><th class="num">Số cặp</th><th class="num">Số ảnh</th></tr></thead>
+              <tbody>
+                <tr><td>Cùng class</td><td class="num overlap-count">2.487</td><td class="num">726</td></tr>
+                <tr><td>Khác class</td><td class="num overlap-count">18</td><td class="num">13</td></tr>
+              </tbody>
+            </table>
+            <div class="note-strip">Ngưỡng <strong>IoU ≥ 0,50</strong> bao gồm cả các cặp có IoU đúng bằng 0,50. Số ảnh tính theo ảnh duy nhất trong từng nhóm.</div>
+          </div>
+          <div class="card white overlap-method">
+            <div class="card-title">Phạm vi và cách đọc số liệu</div>
+            <p><strong>Loại bản ghi lặp trước:</strong> 170 dòng dư thuộc 159 nhóm trùng tọa độ và cùng class. Còn 10.830 box trên 4.500 ảnh để tính IoU.</p>
+            <p><strong>Cùng class:</strong> có thể một đối tượng mang nhiều box với tọa độ khác nhau.</p>
+            <p><strong>Khác class:</strong> cần kiểm tra xung đột nhãn, gồm 1 cặp trùng hoàn toàn tọa độ.</p>
+          </div>
+        </div>
+        <div class="note-strip"><strong>Đối chiếu ảnh trước khi sửa nhãn.</strong> Số cặp chồng lấn không tương đương số đối tượng lỗi hay số box cần xóa. Một ảnh có thể xuất hiện ở cả hai nhóm.</div>
+        <div class="overlap-source">Nguồn: EDA ZA Traffic 2020, nhãn gốc sau loại bản ghi trùng hoàn toàn cùng class. Phân biệt với snapshot 9.080 box sau gộp chồng lấn.</div>
+      </div>
+      <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 5: EDA SAME-CLASS VISUAL REVIEW ==================== -->
+    <section class="slide" data-title="EDA: Minh họa box cùng class">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Minh họa box chồng lấn cùng class</h2>
+          <span class="eyebrow">02 · EDA</span>
+        </div>
+        <div class="takeaway">Trong <strong>2.487 cặp / 726 ảnh</strong> tại IoU ≥ 0,50, chọn một cặp gần trùng khít và một cặp tại ngưỡng để đối chiếu.</div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2 overlap-cases">
+          <figure class="overlap-case">
+            <h3>Ảnh #10011 <span>IoU = 0,9882</span></h3>
+            <button class="overlap-image" aria-label="Phóng to ảnh 10011 và cặp box Nguy hiểm" onclick="openLightbox('assets/eda_same_class_10011.png', 'Ảnh #10011, cùng class Nguy hiểm, IoU = 0,988235. A: box 8699, B: box 9260. A nét liền xanh, B nét đứt hồng.')"><img src="assets/eda_same_class_10011.png" alt="Ảnh gốc và vùng phóng to hai box Nguy hiểm gần trùng khít trong ảnh 10011" /></button>
+            <figcaption class="overlap-caption"><span class="box-a">A: Nguy hiểm, box 8699</span><br /><span class="box-b">B: Nguy hiểm, box 9260</span><br />Hai box gần trùng khít, cạnh trái lệch 1 px.</figcaption>
+          </figure>
+          <figure class="overlap-case">
+            <h3>Ảnh #9023 <span>IoU = 0,5000</span></h3>
+            <button class="overlap-image" aria-label="Phóng to ảnh 9023 và cặp box Hiệu lệnh" onclick="openLightbox('assets/eda_same_class_9023.png', 'Ảnh #9023, cùng class Hiệu lệnh, IoU = 0,50. A: box 6872, B: box 8887. A nét liền xanh, B nét đứt hồng.')"><img src="assets/eda_same_class_9023.png" alt="Ảnh gốc và vùng phóng to hai box Hiệu lệnh lệch tọa độ với IoU bằng 0,50 trong ảnh 9023" /></button>
+            <figcaption class="overlap-caption"><span class="box-a">A: Hiệu lệnh, box 6872</span><br /><span class="box-b">B: Hiệu lệnh, box 8887</span><br />Cặp tại ngưỡng 0,50 vẫn thuộc diện cần rà soát.</figcaption>
+          </figure>
+        </div>
+        <div class="overlap-source">Nguồn: ảnh và tọa độ annotation gốc của ZA Traffic 2020. A nét liền xanh, B nét đứt hồng. Vùng phóng to giữ điểm ảnh, chỉ hiển thị cặp đang xét. Nhấn ảnh để phóng to.</div>
+      </div>
+      <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 6: EDA CROSS-CLASS VISUAL REVIEW ==================== -->
+    <section class="slide" data-title="EDA: Minh họa box khác class">
+      <div class="slide-header">
+        <div class="header-top">
+          <h2 class="slide-h">Minh họa box chồng lấn khác class</h2>
+          <span class="eyebrow">02 · EDA</span>
+        </div>
+        <div class="takeaway">Trong <strong>18 cặp / 13 ảnh</strong> tại IoU ≥ 0,50, kiểm tra các box khác nhãn trên cùng vùng ảnh để xác nhận xung đột.</div>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2 overlap-cases">
+          <figure class="overlap-case">
+            <h3>Ảnh #9738 <span>IoU = 1,0000</span></h3>
+            <button class="overlap-image" aria-label="Phóng to ảnh 9738, hai nhãn trên cùng tọa độ" onclick="openLightbox('assets/eda_cross_class_9738.png', 'Ảnh #9738, IoU = 1,00. A: Cấm rẽ, box 7370. B: Cấm còn lại, box 9103. Hai box có cùng tọa độ [533, 428, 8, 8].')"><img src="assets/eda_cross_class_9738.png" alt="Ảnh gốc và vùng phóng to hai box cùng tọa độ mang nhãn Cấm rẽ và Cấm còn lại trong ảnh 9738" /></button>
+            <figcaption class="overlap-caption"><span class="box-a">A: Cấm rẽ, box 7370</span><br /><span class="box-b">B: Cấm còn lại, box 9103</span><br />Cùng tọa độ [533, 428, 8, 8], hai class khác nhau.</figcaption>
+          </figure>
+          <figure class="overlap-case">
+            <h3>Ảnh #8887 <span>IoU = 0,5000</span></h3>
+            <button class="overlap-image" aria-label="Phóng to ảnh 8887, cặp khác class có IoU bằng 0,50" onclick="openLightbox('assets/eda_cross_class_8887.png', 'Ảnh #8887, IoU = 0,50. A: Cấm rẽ, box 7665. B: Cấm còn lại, box 6791. Cặp này thuộc nhóm IoU ≥ 0,50.')"><img src="assets/eda_cross_class_8887.png" alt="Ảnh gốc và vùng phóng to hai box khác class có IoU đúng bằng 0,50 trong ảnh 8887" /></button>
+            <figcaption class="overlap-caption"><span class="box-a">A: Cấm rẽ, box 7665</span><br /><span class="box-b">B: Cấm còn lại, box 6791</span><br />Ảnh bổ sung khi hạ ngưỡng từ 0,75 xuống 0,50.</figcaption>
+          </figure>
+        </div>
+        <div class="overlap-source">Nguồn: ảnh và tọa độ annotation gốc của ZA Traffic 2020. A nét liền xanh, B nét đứt hồng. IoU cao chỉ xác định ứng viên cần kiểm tra. Nhấn ảnh để phóng to.</div>
+      </div>
+      <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
+    </section>
+
+    <!-- ==================== SLIDE 7: EDA PART 2 - DATA ERRORS & CLEANING ==================== -->
     <section class="slide" data-title="Làm sạch nhãn 2 tầng">
       <div class="slide-header">
         <div class="header-top">
@@ -804,7 +917,7 @@
             <div class="card" style="flex:1;">
               <div class="card-title">Các nhóm ca chồng lấn</div>
               <ul class="clean" style="gap:7px;">
-                <li><strong>Khác lớp (IoU ≥ 0.5):</strong> 16 cặp / 13 ảnh → chọn 1 nhãn đúng.</li>
+                <li><strong>Khác lớp (IoU ≥ 0,50):</strong> EDA nhãn gốc có 18 cặp / 13 ảnh, cần đối chiếu để sửa nhãn.</li>
                 <li><strong>Cùng lớp sót lại:</strong> 2 cặp lệch nhẹ sau gộp tự động.</li>
                 <li><strong>Box lồng nhau:</strong> Giữ cả 2 nếu là 2 biển đặt cạnh nhau.</li>
               </ul>
@@ -835,7 +948,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 5: STREET-GROUPED 3-WAY SPLIT ==================== -->
+    <!-- ==================== SLIDE 8: STREET-GROUPED 3-WAY SPLIT ==================== -->
     <section class="slide" data-title="Chia tập theo tuyến đường">
       <div class="slide-header">
         <div class="header-top">
@@ -886,7 +999,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 6: METHOD 1 - YOLOV8 ==================== -->
+    <!-- ==================== SLIDE 9: METHOD 1 - YOLOV8 ==================== -->
     <section class="slide" data-title="Phương pháp: YOLOv8">
       <div class="slide-header">
         <div class="header-top">
@@ -970,7 +1083,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 7: METHOD 2 - FASTER R-CNN ==================== -->
+    <!-- ==================== SLIDE 10: METHOD 2 - FASTER R-CNN ==================== -->
     <section class="slide" data-title="Phương pháp: Faster R-CNN">
       <div class="slide-header">
         <div class="header-top">
@@ -1038,7 +1151,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 8: EVALUATION & SMALL-SIGN PROTOCOL ==================== -->
+    <!-- ==================== SLIDE 11: EVALUATION & SMALL-SIGN PROTOCOL ==================== -->
     <section class="slide" data-title="Quy trình đánh giá">
       <div class="slide-header">
         <div class="header-top">
@@ -1080,7 +1193,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 9: RESULTS ON NEW VAL / TEST SPLIT ==================== -->
+    <!-- ==================== SLIDE 12: RESULTS ON NEW VAL / TEST SPLIT ==================== -->
     <section class="slide" data-title="Kết quả Val & Test mới">
       <div class="slide-header">
         <div class="header-top">
@@ -1157,7 +1270,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 10: SMALL-OBJECT METRICS & ERROR ANALYSIS ==================== -->
+    <!-- ==================== SLIDE 13: SMALL-OBJECT METRICS & ERROR ANALYSIS ==================== -->
     <section class="slide" data-title="Biển nhỏ & Phân tích lỗi">
       <div class="slide-header">
         <div class="header-top">
@@ -1218,7 +1331,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 11: 6 FIXED IMAGES ==================== -->
+    <!-- ==================== SLIDE 14: 6 FIXED IMAGES ==================== -->
     <section class="slide" data-title="6 ảnh mẫu đối chiếu">
       <div class="slide-header">
         <div class="header-top">
@@ -1275,7 +1388,7 @@
       <div class="slide-footer"><span>Click ảnh để phóng to · Xanh lá: &lt; 1,024 px² · Xanh dương: ≥ 1,024 px²</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 12: REAL-TIME VIDEO PROCESSING ==================== -->
+    <!-- ==================== SLIDE 15: REAL-TIME VIDEO PROCESSING ==================== -->
     <section class="slide" data-title="Xử lý Video thời gian thực">
       <div class="slide-header">
         <div class="header-top">
@@ -1350,7 +1463,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 13: LIMITATIONS & FUTURE WORK ==================== -->
+    <!-- ==================== SLIDE 16: LIMITATIONS & FUTURE WORK ==================== -->
     <section class="slide" data-title="Hạn chế & Hướng phát triển">
       <div class="slide-header">
         <div class="header-top">
@@ -1386,7 +1499,7 @@
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
-    <!-- ==================== SLIDE 14: CONCLUSION, CONTRIBUTIONS & DISCLOSURE ==================== -->
+    <!-- ==================== SLIDE 17: CONCLUSION, CONTRIBUTIONS & DISCLOSURE ==================== -->
     <section class="slide" data-title="Tổng kết & Phân công">
       <div class="slide-header">
         <div class="header-top">
@@ -1447,7 +1560,7 @@
     <!-- Navigation Controls -->
     <div class="nav-controls" aria-label="Điều khiển slide">
       <button class="nav-btn" onclick="prevSlide()" title="Slide trước (←)">←</button>
-      <span class="slide-counter"><span id="current">1</span> / <span id="total">14</span></span>
+      <span class="slide-counter"><span id="current">1</span> / <span id="total">17</span></span>
       <button class="nav-btn" onclick="nextSlide()" title="Slide sau (→)">→</button>
       <button class="nav-btn" onclick="toggleGrid()" title="Xem toàn bộ slide (G)">☰</button>
     </div>

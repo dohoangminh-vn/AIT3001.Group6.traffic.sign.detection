@@ -19,6 +19,7 @@ training_validation:
   max_detections: 300
 evaluation:
   split: val  # val or test; training, tuning and diagnostics always use val.
+  ground_truth: artifact  # artifact or clean; clean applies explicit data.* annotation settings.
   # Evaluation has its own inference controls; these are not read from the training artifact.
   imgsz: ${model.imgsz}
   batch_size: 16
