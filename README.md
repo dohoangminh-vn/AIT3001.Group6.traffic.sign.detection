@@ -235,6 +235,19 @@ python small_evaluate.py \
 
 This runs independently of `evaluate.py`. In the notebook, run the **Small-sign metrics** cell immediately after **Evaluate in a new session**; its `evaluation.*` overrides are listed inline so they can be edited independently of the evaluate cell. After setup, fill in RUN_NAME and ARTIFACT_URI at the top of the small-sign cell; it sets RUN_DIR itself and produces the report without running the evaluate cell. ZIP packaging remains in the existing Export cell.
 
+The CLI defaults to `small_evaluation.ground_truth=artifact`, preserving the checkpoint's annotation policy. The YOLO notebook's small-sign cell explicitly uses **clean GT: same-class IoU 0.5 plus the completed `cross_class_v1` review**, with the fixed train/val/test split. This lets an old raw-trained baseline and a clean-trained model be evaluated against the same answers without retraining either model. For the same workflow from the CLI, add:
+
+```bash
+small_evaluation.ground_truth=clean \
+data.same_class_merge_iou=0.5 \
+data.annotation_corrections=annotation_patches/cross_class_v1/decisions.csv \
+data.split_manifest=splits/train_val_test_v1.json
+```
+
+Clean mode requires an explicit split manifest. It overrides evaluation annotations only, retaining the artifact's training context and checks on the source CSV and known training membership. `training_annotation_preparation` and `evaluation_annotation_preparation` are saved separately; `annotation_preparation` remains an alias for evaluation GT. Weights-only artifacts still have unverified training membership. Existing evaluate/tune/diagnose commands retain their artifact annotation policy.
+
+On Kaggle, update the repository to a commit containing this code and both `decisions.csv` and `decisions.manifest.json`; the small-sign cell checks these inputs before running. Keep the original dataset mount. No extra dependency or separately uploaded clean dataset is required: clean labels are rebuilt in a separate cache keyed by source/split/review/settings, while old raw caches and reports remain intact. Run the baseline again in clean mode, then reuse **that clean run's** sample manifest or `compare_to` for the improved model. Old raw-GT manifests are rejected when their GT differs. The evaluation split remains controlled by `EVAL_SPLIT`; selecting test does not by itself establish an independent test set.
+
 The report includes **mAP50, mAP50-95 and operating recall** for GT areas `<128`, `<256`, `<512`, `<1024 px^2` in original images. The main result is `<1024`. AP uses `evaluation.inference.score_threshold` (default 0.001) and COCO maxDets=100; operating recall uses `evaluation.conf` and `evaluation.match_iou` (0.25/0.5). Empty groups are N/A. Recall is also plotted for disjoint area bins. Size is based on the original GT boxes, independently of inference resizing/tiling.
 
 Each attempt under `small_evaluation/<split>/<variant>/` contains `index.html`, metric/size/error CSVs, provenance/config, PNG plots and two galleries: up to **3 images per error type** (miss, wrong class, localization, localization+class, duplicate, extra), plus **6 fixed images selected from GT coverage**. Examples show an overview and 4x crops, GT/prediction IDs, classes, confidence and IoU. Low-IoU associations (minimum 0.1) are diagnostic only. Missed means no associated prediction at the chosen confidence; extra predictions use predicted area, while duplicates refer to small GT.

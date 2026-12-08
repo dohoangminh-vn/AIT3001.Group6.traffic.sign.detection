@@ -39,6 +39,7 @@ evaluation:
 
 # Runtime settings come from evaluation.*. Reuse sample_manifest/compare_to across models.
 small_evaluation:
+  ground_truth: artifact  # artifact or clean; clean uses explicit data.* annotation settings.
   area_cutoffs_px2: [128, 256, 512, 1024]
   small_area_px2: 1024
   localization_min_iou: 0.1

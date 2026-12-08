@@ -11,6 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from PIL import Image, ImageDraw
+from omegaconf import OmegaConf
 
 from src.analysis import (
     analysis_manifest_path, analysis_stage, prepare_analysis, read_json,
@@ -46,6 +47,19 @@ def _area(item):
 
 def _validate(cfg):
     evaluation, small = cfg.evaluation, cfg.small_evaluation
+    mode = small.get("ground_truth", "artifact")
+    if mode not in {"artifact", "clean"}:
+        raise ValueError("small_evaluation.ground_truth must be artifact or clean")
+    if mode == "clean":
+        split = OmegaConf.select(cfg, "data.split_manifest")
+        if not split or not Path(str(split)).expanduser().is_file():
+            raise ValueError("Clean ground truth requires an existing data.split_manifest")
+        corrections = OmegaConf.select(cfg, "data.annotation_corrections")
+        if cfg.data.same_class_merge_iou is None and corrections is None:
+            raise ValueError("Clean ground truth requires a cleaning threshold or annotation corrections")
+        if corrections is not None:
+            from src.annotation_corrections import load_corrections
+            load_corrections(corrections)
     validate_inference_config(evaluation.inference)
     if not 0 <= float(evaluation.conf) <= 1:
         raise ValueError("evaluation.conf must be in [0, 1]")
@@ -64,6 +78,25 @@ def _validate(cfg):
     if int(evaluation.batch_size) < 1 or int(evaluation.imgsz) < 1:
         raise ValueError("evaluation.batch_size and imgsz must be positive")
     return cutoffs
+
+
+def _clean_config(cfg, checkpoint_sha256):
+    """Use a separate content-addressed cache; leave the requested/raw cache intact."""
+    from src.annotation_corrections import load_corrections
+    from src.data import resolve_data_root
+    cfg = OmegaConf.create(OmegaConf.to_container(cfg, resolve=True))
+    corrections = cfg.data.annotation_corrections
+    signature = {
+        "checkpoint_sha256": checkpoint_sha256,
+        "source_csv": sha256(resolve_data_root(cfg.data.root) / "traffic_train" / "annotation.csv"),
+        "split": sha256(Path(str(cfg.data.split_manifest)).expanduser()),
+        "same_class_merge_iou": cfg.data.same_class_merge_iou,
+        "corrections": load_corrections(corrections)["identity"] if corrections else None,
+        "seed": cfg.seed, "val_fraction": cfg.data.val_fraction,
+    }
+    base = Path(cfg.data.prepared_dir).expanduser().resolve()
+    cfg.data.prepared_dir = str(base.with_name(f"{base.name}-small-clean-{_digest(signature)[:16]}"))
+    return cfg
 
 
 def small_error_events(records, names, confidence, match_iou, minimum_iou, cutoff):
@@ -267,6 +300,9 @@ def render_small_report(output, summary, metrics, events, examples, samples):
     score = lambda value: "N/A" if value is None else f"{value:.3f}"
     content = f"<h1>Small traffic signs — {esc(summary['run_name'])}</h1>"
     content += f"<p>Split: {esc(summary['evaluation_split'])}; images: {summary['evaluation_images']}; confidence: {summary['confidence']}; matching IoU: {summary['match_iou']}</p>"
+    content += f"<p>Ground truth source: {esc(summary.get('ground_truth_source', 'artifact'))}</p>"
+    if summary.get("train_membership_verified") is False:
+        content += "<p>Training membership could not be verified from this artifact.</p>"
     content += "<p>Metrics use the full split. Areas are GT pixels in original images. Low-IoU associations are diagnostic only. Missed means no associated prediction at this confidence.</p>"
     if summary.get("previously_used_for_model_selection"):
         content += "<p>This split was used for model selection; these are not independent test results.</p>"
@@ -305,9 +341,13 @@ def render_small_report(output, summary, metrics, events, examples, samples):
 def run_small_evaluation(cfg):
     cutoffs = _validate(cfg)
     cfg, root, checkpoint, expected = resolve_analysis(cfg, "small_evaluation")
+    mode = cfg.small_evaluation.get("ground_truth", "artifact")
+    if mode == "clean":
+        source = read_json(analysis_manifest_path(root, cfg))
+        cfg = _clean_config(cfg, source["checkpoint_sha256"])
     evaluation, small = cfg.evaluation, cfg.small_evaluation
     with analysis_stage(root, "small_evaluation", cfg) as output:
-        data_yaml = prepare_analysis(cfg, expected)
+        data_yaml = prepare_analysis(cfg, expected, ground_truth=mode)
         subset = str(evaluation.split)
         actual_split = read_json(Path(data_yaml).parent / "split.json")
         dataset, _ = _load_validation_ground_truth(cfg.data.root, cfg.data.prepared_dir, subset)
@@ -376,7 +416,11 @@ def run_small_evaluation(cfg):
         source = read_json(analysis_manifest_path(root, cfg))
         summary = {**identity, "run_name": source["run_name"], "artifact_uri": source["artifact_uri"],
                    "source_run_id": source["run_id"], "checkpoint_sha256": source["checkpoint_sha256"],
-                   "annotation_preparation": source.get("annotation_preparation", {}),
+                   "ground_truth_source": mode,
+                   "training_annotation_preparation": source.get("training_annotation_preparation",
+                       expected.get("preparation", {}) if expected is not None else None),
+                   "evaluation_annotation_preparation": actual_split["preparation"],
+                   "annotation_preparation": actual_split["preparation"],
                    "train_membership_verified": source.get("train_membership_verified", False),
                    "previously_used_for_model_selection": bool(set(actual_split["splits"][subset]) & set(expected["splits"].get("val", []))) if expected else None,
                    "evaluation_images": len(records), "confidence": float(evaluation.conf), "match_iou": float(evaluation.match_iou),

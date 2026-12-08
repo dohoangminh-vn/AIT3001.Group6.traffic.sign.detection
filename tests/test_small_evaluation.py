@@ -152,6 +152,9 @@ class SmallEvaluationTests(unittest.TestCase):
         summary = read_json(output / "metrics.json")
         self.assertEqual(summary["imgsz"], 960)
         self.assertEqual(summary["confidence"], .85)
+        self.assertEqual(summary["ground_truth_source"], "artifact")
+        self.assertEqual(summary["evaluation_annotation_preparation"], self.expected["preparation"])
+        self.assertEqual(summary["annotation_preparation"], summary["evaluation_annotation_preparation"])
         self.assertEqual(summary["sample_count"], 6)
         self.assertEqual(summary["coco_max_detections"], 100)
         self.assertAlmostEqual(summary["recall_small"], .6)
@@ -214,10 +217,9 @@ class SmallEvaluationTests(unittest.TestCase):
         self.assertNotIn("EVALUATION_ARGS", cell)
         ast.parse(cell)
         calls = []
-        namespace = {"OUTPUT_ROOT": self.root, "EVAL_SPLIT": "val", "DATA_ROOT": self.root,
+        namespace = {"OUTPUT_ROOT": self.root, "REPO_DIR": Path.cwd(), "EVAL_SPLIT": "val", "DATA_ROOT": self.root,
                      "DATA_SPLIT_ARGS": [], "TRACKING_MODE": "disabled",
-                     "sys": SimpleNamespace(executable="python"), "json": json,
-                     "analysis_prepared_dir": lambda _: self.root}
+                     "sys": SimpleNamespace(executable="python"), "json": json}
 
         def fake_command(arguments, stage):
             calls.append((arguments, stage))
@@ -230,6 +232,12 @@ class SmallEvaluationTests(unittest.TestCase):
         self.assertIn("evaluation.device=[0,1]", calls[0][0])
         self.assertIn("evaluation.split=val", calls[0][0])
         self.assertIn("evaluation.inference.score_threshold=0.001", calls[0][0])
+        self.assertIn("small_evaluation.ground_truth=clean", calls[0][0])
+        self.assertIn("data.same_class_merge_iou=0.5", calls[0][0])
+        self.assertIn(f"data.annotation_corrections={Path.cwd() / 'annotation_patches/cross_class_v1/decisions.csv'}", calls[0][0])
+        self.assertIn(f"data.split_manifest={Path.cwd() / 'splits/train_val_test_v1.json'}", calls[0][0])
+        self.assertEqual(sum(arg.startswith("data.split_manifest=") for arg in calls[0][0]), 1)
+        self.assertIn(f"data.prepared_dir={self.root.parent / 'prepared_small_evaluation'}", calls[0][0])
         self.assertIn(f"analysis.checkpoint={namespace['ARTIFACT_URI']}", calls[0][0])
         self.assertEqual(namespace["RUN_DIR"], self.root / namespace["RUN_NAME"])
 

@@ -168,6 +168,14 @@ def _merge_source_config(cfg, saved):
 
 def resolve_analysis(cfg, section="evaluation"):
     """Download an immutable W&B model version and recover available context."""
+    clean_annotations = None
+    if section == "small_evaluation":
+        mode = OmegaConf.select(cfg, "small_evaluation.ground_truth", default="artifact")
+        if mode not in {"artifact", "clean"}:
+            raise ValueError("small_evaluation.ground_truth must be artifact or clean")
+        if mode == "clean":
+            clean_annotations = {key: OmegaConf.select(cfg, f"data.{key}")
+                                 for key in ("same_class_merge_iou", "annotation_corrections")}
     reference = OmegaConf.select(cfg, "analysis.checkpoint")
     requested = OmegaConf.select(cfg, "analysis.run_dir")
     if not reference:
@@ -236,11 +244,16 @@ def resolve_analysis(cfg, section="evaluation"):
         saved = OmegaConf.load(source / "resolved_config.yaml")
         cfg = _merge_source_config(cfg, saved)
         expected = read_json(source / "split" / "split.json")
-        # Old artifacts have no correction policy, even if today's CLI enables one.
-        OmegaConf.update(cfg, "data.annotation_corrections", None, force_add=True)
-        _restore_annotation_corrections(cfg, expected, source / "split")
+        if clean_annotations is None:
+            # Normal stages retain the artifact's immutable annotation identity.
+            OmegaConf.update(cfg, "data.annotation_corrections", None, force_add=True)
+            _restore_annotation_corrections(cfg, expected, source / "split")
     else:
         expected = None
+
+    if clean_annotations is not None:
+        for key, value in clean_annotations.items():
+            OmegaConf.update(cfg, f"data.{key}", value, force_add=True)
 
     if cfg.model.backend not in {"yolo", "fasterrcnn"}:
         raise ValueError(f"Unsupported analysis backend: {cfg.model.backend}")
@@ -259,6 +272,11 @@ def resolve_analysis(cfg, section="evaluation"):
         raise ValueError("This analysis directory already contains results for different weights; choose another analysis.run_dir")
     manifest.update(identity)
     manifest["context_source"] = "artifact" if has_context else "current_config_with_missing_artifact_context"
+    if section == "small_evaluation":
+        manifest["ground_truth_source"] = OmegaConf.select(cfg, "small_evaluation.ground_truth", default="artifact")
+        manifest["training_annotation_preparation"] = (
+            expected.get("preparation", {}) if expected is not None
+            else source_manifest.get("annotation_preparation"))
     if expected is not None:
         manifest["validation_split_sha256"] = split_hash(expected)
     else:
@@ -274,21 +292,40 @@ def resolve_analysis(cfg, section="evaluation"):
     return cfg, root, checkpoint, expected
 
 
-def prepare_analysis(cfg, expected):
+def prepare_analysis(cfg, expected, *, ground_truth="artifact"):
     from src.data import preparation_options, prepare
     from src.splits import same_train_pool
-    if expected is not None and expected.get("preparation", {}).get("annotation_corrections_policy"):
+    if ground_truth not in {"artifact", "clean"}:
+        raise ValueError("ground_truth must be artifact or clean")
+    clean = ground_truth == "clean"
+    if clean:
+        from src.data import resolve_data_root
+        split_path = OmegaConf.select(cfg, "data.split_manifest")
+        if not split_path:
+            raise ValueError("Clean ground truth requires data.split_manifest")
+        if (OmegaConf.select(cfg, "data.same_class_merge_iou") is None
+                and OmegaConf.select(cfg, "data.annotation_corrections") is None):
+            raise ValueError("Clean ground truth requires a cleaning threshold or annotation corrections")
+        requested_split = read_json(Path(str(split_path)).expanduser())
+        if expected is not None:
+            source_hash = sha256(resolve_data_root(cfg.data.root) / "traffic_train" / "annotation.csv")
+            if source_hash != expected["preparation"]["csv_sha256"]:
+                raise ValueError("Dataset CSV differs from the training run")
+            if "train" in expected["splits"] and not same_train_pool(requested_split["splits"], expected["splits"]):
+                raise ValueError("Training split differs from the training run")
+    if not clean and expected is not None and expected.get("preparation", {}).get("annotation_corrections_policy"):
         _restore_annotation_corrections(cfg, expected, Path(cfg.analysis.run_dir) / "split")
     data_yaml = prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
                         **preparation_options(cfg.data, expected))
     actual = read_json(Path(data_yaml).parent / "split.json")
     if expected is not None and (
         actual["preparation"]["csv_sha256"] != expected["preparation"]["csv_sha256"]
-        or not same_train_pool(actual["splits"], expected["splits"])
-        or any(actual["preparation"].get(key) != expected["preparation"].get(key)
+        or ((not clean or "train" in expected["splits"])
+            and not same_train_pool(actual["splits"], expected["splits"]))
+        or (not clean and any(actual["preparation"].get(key) != expected["preparation"].get(key)
                for key in ("cleaning_policy", "same_class_merge_iou", "effective_csv_sha256",
                            "annotation_corrections_policy", "annotation_corrections_sha256",
-                           "annotation_corrections_manifest_sha256"))
+                           "annotation_corrections_manifest_sha256")))
     ):
         raise ValueError("Dataset CSV, cleaning policy or training split differs from the training run")
     root = Path(cfg.analysis.run_dir)
@@ -300,6 +337,9 @@ def prepare_analysis(cfg, expected):
     manifest = read_json(manifest_path)
     manifest["validation_split_sha256"] = split_hash(actual)
     manifest["annotation_preparation"] = actual["preparation"]
+    if clean or OmegaConf.select(cfg, "analysis.manifest_name") == "small_evaluate_run_manifest.json":
+        manifest["ground_truth_source"] = ground_truth
+        manifest["evaluation_annotation_preparation"] = actual["preparation"]
     manifest["train_membership_verified"] = expected is not None and "train" in expected["splits"]
     write_json(manifest_path, manifest)
     return data_yaml
