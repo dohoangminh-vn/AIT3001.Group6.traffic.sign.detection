@@ -469,6 +469,11 @@ class FasterRCNNTests(unittest.TestCase):
             "notebooks/kaggle_fasterrcnn_02_anchor16_640.ipynb",
             "notebooks/kaggle_fasterrcnn_03_1280_hsv.ipynb",
             "notebooks/kaggle_fasterrcnn_04_tiling640.ipynb",
+            "notebooks/kaggle_fasterrcnn_05_baseline_clean_640.ipynb",
+            "notebooks/kaggle_fasterrcnn_06_anchor8_640.ipynb",
+            "notebooks/kaggle_fasterrcnn_07_960_hsv.ipynb",
+            "notebooks/kaggle_fasterrcnn_08_1280_anchor32.ipynb",
+            "notebooks/kaggle_fasterrcnn_09_tiling480.ipynb",
         ]
         for path in notebooks:
             with self.subTest(notebook=path):
@@ -497,6 +502,11 @@ class FasterRCNNTests(unittest.TestCase):
             ("notebooks/kaggle_fasterrcnn_02_anchor16_640.ipynb", 6),
             ("notebooks/kaggle_fasterrcnn_03_1280_hsv.ipynb", 6),
             ("notebooks/kaggle_fasterrcnn_04_tiling640.ipynb", 6),
+            ("notebooks/kaggle_fasterrcnn_05_baseline_clean_640.ipynb", 6),
+            ("notebooks/kaggle_fasterrcnn_06_anchor8_640.ipynb", 6),
+            ("notebooks/kaggle_fasterrcnn_07_960_hsv.ipynb", 6),
+            ("notebooks/kaggle_fasterrcnn_08_1280_anchor32.ipynb", 6),
+            ("notebooks/kaggle_fasterrcnn_09_tiling480.ipynb", 6),
         ]
         for path, min_commands in notebook_paths:
             with self.subTest(notebook=path):
@@ -504,7 +514,8 @@ class FasterRCNNTests(unittest.TestCase):
                 namespace = {key: Path("/kaggle/working") for key in ["DATA_ROOT", "PREPARED_DIR", "OUTPUT_ROOT", "RUN_DIR", "EXPORT_DIR"]}
                 namespace.update(
                     MODEL_RECIPE="fasterrcnn", RUN_LABEL="test", TRAIN_BATCH=2,
-                    GRAD_ACCUM_STEPS=1, ANCHOR_SIZES=None, TILING_ENABLED=False,
+                    GRAD_ACCUM_STEPS=1, ANCHOR_SIZES=None, AUGMENTATION_ENABLED=True,
+                    TILING_ENABLED=False, TILE_SIZE=640,
                     IMAGE_SIZE=640, EPOCHS=20, WARMUP_EPOCHS=3, COSINE_EPOCHS=17, PATIENCE=10,
                     TRACKING_MODE="online", EVAL_SPLIT="val", EVALUATION_GROUND_TRUTH="clean",
                     ENTITY_ARG="tracking.entity=null",
@@ -516,6 +527,17 @@ class FasterRCNNTests(unittest.TestCase):
                     sys=SimpleNamespace(executable="python"),
                 )
                 setup = ast.parse("".join(notebook["cells"][1]["source"]))
+                literal_keys = {
+                    "MODEL_RECIPE", "RUN_LABEL", "IMAGE_SIZE", "ANCHOR_SIZES",
+                    "AUGMENTATION_ENABLED", "TILING_ENABLED", "TILE_SIZE",
+                    "TRAIN_BATCH", "GRAD_ACCUM_STEPS", "EPOCHS",
+                    "WARMUP_EPOCHS", "COSINE_EPOCHS", "PATIENCE",
+                }
+                for node in setup.body:
+                    if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                        name = node.targets[0].id
+                        if name in literal_keys:
+                            namespace[name] = eval(compile(ast.Expression(node.value), "<literal>", "eval"), namespace)
                 evaluation_args = next(node.value for node in setup.body if isinstance(node, ast.Assign)
                                        and any(isinstance(target, ast.Name) and target.id == "EVALUATION_ARGS"
                                                for target in node.targets))
