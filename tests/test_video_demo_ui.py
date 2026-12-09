@@ -1,6 +1,7 @@
 """Optional UI checks; install requirements-demo.txt to run these tests."""
 
 import importlib.util
+import json
 import sys
 import tempfile
 import threading
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from src.video_demo import idle_preview
+from src.demo_model import file_sha256
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +40,7 @@ class VideoDemoUITests(unittest.TestCase):
         cancel = threading.Event()
         state = dict(status=status, preview=idle_preview(), preview_seq=4,
                      read_frames=10, total_frames=30, processed_frames=4, fps=6.0,
-                     source_fps=30, dropped_frames=6, inference_ms=120.0,
+                     source_fps=30, dropped_frames=0, skipped_detections=6, displayed_frames=10, inference_ms=120.0,
                      duration=1.0, position=0.3, elapsed=0.5, error=None)
         return SimpleNamespace(thread=SimpleNamespace(is_alive=MagicMock(return_value=status == "running")),
                                cancel=cancel, stop=cancel.set, start=MagicMock(),
@@ -66,6 +68,7 @@ class VideoDemoUITests(unittest.TestCase):
             self.assertTrue(self.button(app, "Chạy lại từ đầu").disabled)
             self.assertEqual(app.multiselect[0].value, [0, 1])
             self.assertEqual(app.slider(key="skip_frames").value, 0)
+            self.assertEqual(app.selectbox(key="inference_size").value, 1280)
             self.assertEqual(len(app.get("imgs")), 1)
             self.assertEqual(len(app.get("video")), 0)
             self.assertEqual(len(app.metric), 4)
@@ -107,6 +110,72 @@ class VideoDemoUITests(unittest.TestCase):
             app.selectbox(key="inference_backend").set_value("pytorch").run()
             self.assert_clean(app)
             self.assertEqual(len(app.error), 0)
+
+    def int8_bundle(self):
+        checkpoint = Path(sys.argv[-1])
+        bundle = checkpoint.parent / "test_int8_openvino_model"
+        bundle.mkdir()
+        for name in ("best.xml", "best.bin", "metadata.yaml"):
+            (bundle / name).write_bytes(b"model")
+        manifest = dict(precision="INT8", imgsz=960, checkpoint_sha256=file_sha256(checkpoint))
+        (bundle / "export.json").write_text(json.dumps(manifest))
+        sys.argv.extend(["--int8-model", str(bundle)])
+        return bundle
+
+    def test_int8_size_is_adjustable_caches_model_and_disables_running_controls(self):
+        with self.app(cuda=True) as (app, loader), \
+             patch("src.demo_model.require_openvino"), patch("src.demo_model.prepare_openvino") as prepare, \
+             patch("src.video_demo.VideoJob", return_value=self.job()) as factory:
+            self.int8_bundle()
+            app.run()
+            app.selectbox(key="inference_backend").set_value("openvino_int8").run()
+            self.assert_clean(app)
+            self.assertEqual(len(app.error), 0)
+            self.assertEqual(app.selectbox(key="inference_device").options, ["CPU"])
+            self.assertEqual(app.selectbox(key="inference_size").value, 1280)
+            self.assertFalse(app.selectbox(key="inference_size").disabled)
+            self.assertEqual(loader.call_count, 2)
+            app.selectbox(key="inference_size").set_value(640).run()
+            self.assert_clean(app)
+            self.assertEqual(loader.call_count, 3)
+            self.assertEqual(loader.return_value.predict.call_args.kwargs["imgsz"], 640)
+            prepare.assert_not_called()
+            app.slider[0].set_value(0.4).run()
+            self.assertEqual(loader.call_count, 3)
+            app.file_uploader[0].set_value(("clip.mp4", b"video", "video/mp4")).run()
+            self.assertEqual(factory.call_args.args[3].backend, "openvino_int8")
+            self.assertEqual(factory.call_args.args[3].imgsz, 640)
+            self.assertTrue(app.selectbox(key="inference_backend").disabled)
+            self.assertTrue(app.selectbox(key="inference_size").disabled)
+
+    def test_missing_or_wrong_int8_bundle_can_switch_back(self):
+        for wrong_checkpoint in (False, True):
+            with self.subTest(wrong_checkpoint=wrong_checkpoint), self.app() as (app, _):
+                if wrong_checkpoint:
+                    bundle = self.int8_bundle()
+                    manifest = json.loads((bundle / "export.json").read_text())
+                    manifest["checkpoint_sha256"] = "wrong"
+                    (bundle / "export.json").write_text(json.dumps(manifest))
+                app.run()
+                app.selectbox(key="inference_backend").set_value("openvino_int8").run()
+                self.assert_clean(app)
+                self.assertIn("export_demo_openvino.py", app.error[0].value)
+                app.selectbox(key="inference_backend").set_value("pytorch").run()
+                self.assert_clean(app)
+                self.assertEqual(len(app.error), 0)
+
+    def test_int8_can_be_selected_without_a_command_line_bundle_path(self):
+        with self.app() as (app, _), patch("src.demo_model.require_openvino"):
+            bundle = self.int8_bundle()
+            del sys.argv[-2:]
+            cache = Path("outputs/demo/model/openvino_int8")
+            cache.mkdir(parents=True)
+            bundle.rename(cache / bundle.name)
+            app.run()
+            app.selectbox(key="inference_backend").set_value("openvino_int8").run()
+            self.assert_clean(app)
+            self.assertEqual(len(app.error), 0)
+            self.assertEqual(app.selectbox(key="inference_size").value, 1280)
 
     def test_upload_autostarts_once_and_running_job_can_be_stopped(self):
         job = self.job()

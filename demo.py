@@ -8,7 +8,10 @@ from uuid import uuid4
 import streamlit as st
 
 from src.video_demo import PreviewRefresh, VideoJob, VideoOptions, idle_preview, resolve_device
-from src.demo_model import load_demo_model
+from src.demo_model import find_int8_bundle, inspect_int8_bundle, load_demo_model
+
+
+BACKEND_LABELS = {"openvino": "OpenVINO FP32", "openvino_int8": "OpenVINO INT8", "pytorch": "PyTorch"}
 
 
 STYLE = """
@@ -75,7 +78,7 @@ class LiveDisplay:
         self.metrics[0].metric("FPS detection", f"{state['fps']:.1f}" if state else "—")
         self.metrics[1].metric("FPS nguồn", f"{state['source_fps']:.1f}" if state else "—")
         self.metrics[2].metric("Suy luận / frame", f"{state['inference_ms']:.0f} ms" if state else "—")
-        self.metrics[3].metric("Frame bỏ qua", str(state["dropped_frames"]) if state else "—")
+        self.metrics[3].metric("Frame không detection", str(state["skipped_detections"]) if state else "—")
         if state is None:
             self.progress.empty()
             self.caption.empty()
@@ -86,7 +89,8 @@ class LiveDisplay:
         progress = min(state["position"] / duration, 1.0) if duration else 0.0
         self.progress.progress(progress, text=f"{state['position']:.1f} / {duration:.1f} giây"
                                if duration else f"{state['position']:.1f} giây · Chưa rõ thời lượng")
-        self.caption.caption(f"Đã xử lý: {state['processed_frames']} frame · "
+        self.caption.caption(f"Đã phát: {state['displayed_frames']} frame · "
+                             f"Đã detection: {state['processed_frames']} frame · "
                              f"Thời gian chạy: {state['elapsed']:.1f} giây")
         if cancelling and alive:
             self.message.info("Đang dừng… chờ lần suy luận hiện tại kết thúc.")
@@ -105,14 +109,15 @@ class LiveDisplay:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--checkpoint", default="outputs/demo/model/best.pt")
-    parser.add_argument("--backend", choices=("openvino", "pytorch"), default="openvino")
+    parser.add_argument("--backend", choices=tuple(BACKEND_LABELS), default="openvino")
+    parser.add_argument("--int8-model", help="Completed INT8 export directory")
     args = parser.parse_args()
     st.set_page_config(page_title="Traffic Sign · Live Demo", page_icon="🚦", layout="wide")
     st.markdown(STYLE, unsafe_allow_html=True)
     st.markdown('<div class="demo-eyebrow">TRAFFIC SIGN DETECTION / LIVE DEMO</div>',
                 unsafe_allow_html=True)
     st.title("Nhận diện biển báo giao thông")
-    st.caption("Tải video lên để xem nhận diện trực tiếp. Chủ động chọn số frame bỏ qua để giảm tải.")
+    st.caption("Tải video lên để xem nhận diện trực tiếp. Bỏ detection để giảm tải, video vẫn phát mọi frame.")
     checkpoint = Path(args.checkpoint).expanduser().resolve()
     if not checkpoint.is_file():
         st.error(f"Không tìm thấy checkpoint: {checkpoint}. Hãy chạy download_demo_model.py trước.")
@@ -133,33 +138,48 @@ def main():
         confidence = st.slider("Ngưỡng tin cậy", 0.01, 0.99, 0.25, 0.01, disabled=busy)
         skip_frames = st.slider("Bỏ qua giữa hai lần nhận diện (frame)", 0, 29, 0, 1,
                                 disabled=busy, key="skip_frames",
-                                help="0: nhận diện mọi frame. 2: nhận diện 1 frame rồi bỏ 2 frame. "
-                                     "Chỉ bỏ đúng số frame bạn chọn; không tự bỏ thêm khi máy chậm.")
-        st.caption(f"Nhận diện mỗi {skip_frames + 1} frame · "
-                   "Nếu máy xử lý chậm, video sẽ chạy chậm theo.")
+                                help="0: gửi mọi frame cho detector. 2: gửi frame 0, 3, 6… cho detector. "
+                                     "Video vẫn hiển thị mọi frame và giữ box gần nhất. "
+                                     "Khi detector bận, chỉ giữ frame chờ mới nhất để không chặn video.")
+        st.caption(f"Detection mỗi {skip_frames + 1} frame · Video vẫn phát mọi frame.")
         with st.expander("Cài đặt nâng cao"):
-            backend = st.selectbox("Backend", ["openvino", "pytorch"], key="inference_backend",
-                                   index=0 if args.backend == "openvino" else 1, disabled=busy,
-                                   format_func=lambda value: "OpenVINO FP32" if value == "openvino" else "PyTorch")
-            devices = (["CPU"] if backend == "openvino" else
+            backend = st.selectbox("Backend", list(BACKEND_LABELS), key="inference_backend",
+                                   index=list(BACKEND_LABELS).index(args.backend), disabled=busy,
+                                   format_func=BACKEND_LABELS.__getitem__)
+            is_openvino = backend.startswith("openvino")
+            int8_error, int8_manifest = None, None
+            int8_model = args.int8_model
+            if backend == "openvino_int8":
+                try:
+                    int8_model = int8_model or find_int8_bundle(checkpoint)
+                    int8_manifest = inspect_int8_bundle(int8_model)
+                except ValueError as error:
+                    int8_error = error
+            devices = (["CPU"] if is_openvino else
                        ["Auto", "CPU"] + (["CUDA"] if torch.cuda.is_available() else []))
             requested = st.selectbox("Thiết bị", devices, disabled=busy, key="inference_device")
-            device = "cpu" if backend == "openvino" else resolve_device(requested, torch.cuda.is_available())
-            imgsz = st.selectbox("Kích thước inference", [320, 640, 960, 1280], index=1, disabled=busy)
+            device = "cpu" if is_openvino else resolve_device(requested, torch.cuda.is_available())
+            imgsz = st.selectbox("Kích thước inference", [320, 640, 960, 1280], index=3,
+                                disabled=busy, key="inference_size")
             labels = st.checkbox("Hiện tên lớp", value=True, disabled=busy)
             show_confidence = st.checkbox("Hiện confidence trên box", value=True, disabled=busy)
             line_width = st.slider("Độ dày bounding box", 1, 5, 2, disabled=busy)
 
     key = (str(checkpoint), checkpoint.stat().st_mtime_ns, device, backend,
-           imgsz if backend == "openvino" else None)
+           imgsz if is_openvino else None)
+    if backend == "openvino_int8":
+        key += (str(int8_model), repr(int8_manifest))
     try:
+        if int8_error:
+            raise int8_error
         if st.session_state.get("model_key") != key:
             if busy:
                 st.error("Chờ lượt xử lý hiện tại kết thúc trước khi đổi checkpoint.")
                 return
             with st.spinner("Đang chuẩn bị OpenVINO FP32 (lần đầu cần chuyển đổi model)…"
                             if backend == "openvino" else "Đang tải model local…"):
-                st.session_state.demo_model = load_demo_model(checkpoint, backend, imgsz)
+                st.session_state.demo_model = load_demo_model(
+                    checkpoint, backend, imgsz, **({"int8_model": int8_model} if backend == "openvino_int8" else {}))
                 st.session_state.model_key = key
         model = st.session_state.demo_model
         names = model.names
@@ -175,7 +195,7 @@ def main():
         replay = st.button("Chạy lại từ đầu", type="primary", disabled=busy or upload is None,
                            width="stretch")
         st.divider()
-        st.caption(f"{'OpenVINO FP32' if backend == 'openvino' else 'PyTorch'} · "
+        st.caption(f"{BACKEND_LABELS[backend]} · "
                    f"{'CUDA' if device == '0' else 'CPU'} · {imgsz} px")
         st.caption("FPS detection là tốc độ nhận diện thực tế, không phải FPS gốc. Video không có âm thanh.")
 

@@ -37,7 +37,7 @@ def dashed(draw, box, color, width=4, dash=15):
             draw.line(points, fill=color, width=width)
 
 
-def render(case, annotations):
+def render(case, annotations, annotation_source="archive/za_traffic_2020/traffic_train/annotation.csv", filename_prefix="eda"):
     rows = []
     for prefix in ("first", "second"):
         row = annotations[int(case[f"{prefix}_source_row"]) - 2]
@@ -77,7 +77,7 @@ def render(case, annotations):
         draw.rectangle((x - 7, y - 4, bounds[2] + 8, bounds[3] + 5), fill=color)
         draw.text(xy, text, font=font, fill="white")
 
-    label("Ảnh gốc", (16, 10), "#0f172a")
+    label("Ảnh gốc, khung trắng: vùng phóng to", (16, 10), "#0f172a")
     label("Phóng to vùng kiểm tra", (16, zoom_y + 10), "#0f172a")
     for index, (x, y, w, h) in enumerate(boxes):
         scale = 1000 / image.width
@@ -96,10 +96,10 @@ def render(case, annotations):
             draw.rectangle(zoom, outline=COLORS[index], width=7)
             label("A", (max(10, zoom[0] - 40), max(zoom_y + 55, zoom[1] - 42)), COLORS[index])
     kind = "same" if rows[0]["category_id"] == rows[1]["category_id"] else "cross"
-    filename = f"eda_{kind}_class_{case['image_id']}.png"
+    filename = f"{filename_prefix}_{kind}_class_{case['image_id']}.png"
     canvas.save(ASSETS / filename, optimize=True)
     return dict(case, asset=f"assets/{filename}", image_file=rows[0]["file_name"],
-                annotation_source="archive/za_traffic_2020/traffic_train/annotation.csv",
+                annotation_source=annotation_source,
                 crop_xyxy=crop)
 
 
@@ -118,6 +118,22 @@ def main():
         "cross_class": {"pairs": 18, "images": 13}, "cases": cases,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     for case in cases:
+        print(case["asset"], "IoU=", case["iou"])
+
+    low = read_csv(ROOT / "outputs/eda_low_iou_v1/low_iou_candidate_pairs.csv")
+    assert len(low) == 14 and len({r['image_id'] for r in low}) == 12
+    assert sum(r['tier'] == 'priority' for r in low) == 3
+    assert sum(r['class_relation'] == 'same' for r in low) == 4
+    source = "data/za_traffic_clean_iou050/effective_annotations.csv"
+    cleaned = read_csv(ROOT / source)
+    low_cases = [render(next(r for r in low if r['image_id'] == str(image_id)), cleaned, source, 'eda_low')
+                 for image_id in (10342, 10168, 12149, 7146)]
+    (ASSETS / "eda_low_iou_cases.json").write_text(json.dumps({
+        "scope": "Cleaned snapshot, 9080 boxes / 4500 images", "threshold": "IoU < 0.50",
+        "pairs": 14, "images": 12, "priority_pairs": 3, "extended_pairs": 11,
+        "same_class_pairs": 4, "cross_class_pairs": 10, "cases": low_cases,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    for case in low_cases:
         print(case["asset"], "IoU=", case["iou"])
 
 

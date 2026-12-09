@@ -262,9 +262,9 @@ Each attempt has a unique directory; the manifest records its status and exact p
 The demo plays uploaded video with live, frame-by-frame detection in one large
 preview. It does not preprocess or encode a result video before playback, and it
 does not require FFmpeg or the training dataset. Download the model before
-presenting; after that, inference works offline. Frame skipping is controlled by
-the user: the app never drops extra source frames to catch up when inference is
-slow. Playback slows down when hardware cannot keep up.
+presenting; after that, inference works offline. The skip setting affects detection
+only. Playback reads and publishes every frame independently of model inference;
+the latest completed bounding boxes are drawn on each current frame.
 
 Install in an environment compatible with the pinned training dependencies
 (Python 3.11+ is required by the pinned OpenVINO runtime). Install a CUDA-enabled PyTorch build appropriate
@@ -315,27 +315,32 @@ is not modified. Incomplete, unreadable or mismatched cache entries trigger an
 automatic rebuild into a separate cache generation. Existing bundles are kept,
 including ones another Windows session may have open, and later runs reuse the
 valid rebuilt bundle. A failed conversion leaves the previous cache untouched.
-Exports need no calibration data or training dataset.
+FP32 exports need no calibration data or training dataset.
 
-A local CPU check used the existing checkpoint at inference size 640 in separate
-processes for PyTorch and OpenVINO, with three warmups and three repeats. Median
-headless results on the i7-8665U were:
+### INT8 in the demo UI
 
-| Measurement | PyTorch | OpenVINO FP32 |
-| --- | --- | --- |
-| Prediction call, mean over the same 20 samples | 160.3 ms | 134.3 ms |
-| Video worker, skip 0 | 3.92 FPS | 4.31 FPS |
-| Video worker, skip 4 | 2.93 FPS | 3.85 FPS |
+Start the UI with:
 
-The sample check used 16 validation images and four video frames. Both runtimes
-produced the same eight detections with matching classes; minimum matched box IoU
-was 0.999999, maximum coordinate difference was 0.000031 pixels and maximum
-confidence difference was below 0.000001. Preprocessed tensor shapes matched.
-The serialized graph's floating constants were FP32, and the runtime reported
-CPU execution, float32 precision and LATENCY mode. This is a numerical smoke
-check, not a full-dataset mAP evaluation. Worker measurements used the same first
-60 source frames and manual skip settings; they exclude browser rendering and
-model startup. CPU timing varies, and this improvement does not reach 25–30 FPS.
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run demo.py
+```
+
+Open http://localhost:8501, select **Cài đặt nâng cao → Backend → OpenVINO INT8**,
+then upload an MP4. The app finds the newest completed INT8 bundle matching the
+current checkpoint under `outputs/demo/model/openvino_int8/`. FP32 remains the
+default; both OpenVINO options run on CPU. Inference size defaults to **1280**;
+choose **320 / 640 / 960 / 1280** in the advanced settings for any backend,
+including INT8. Stop playback before changing size. The dynamic INT8 bundle is
+reused without another export. Use `--backend openvino_int8` to select it at launch.
+
+If no matching INT8 model has been prepared, export once:
+
+```powershell
+.\.venv\Scripts\python.exe export_demo_openvino.py --precision int8 --data data/za_traffic_clean_iou050/data.yaml
+```
+
+Only export needs the training dataset and NNCF. Playback uses the local model
+offline. For a bundle stored elsewhere, optionally pass `--int8-model "<directory>"`.
 
 Use the **model** artifact (`run_<run_id>_model:best`), rather than the periodic
 recovery checkpoint. You can replace `:best` with an immutable version such as
@@ -350,17 +355,21 @@ inference warms up the model before the playback clock starts, so model startup
 does not skip the beginning of the video. Advanced controls include inference
 size, runtime backend, labels/confidence, box width and class filtering. With
 PyTorch, Auto chooses CUDA when available, otherwise CPU; CUDA is hidden when
-unavailable. OpenVINO FP32 exposes CPU only. Selecting no
+unavailable. OpenVINO exposes CPU only. Selecting no
 classes displays the original frames with detection FPS equal to zero.
 Confidence text is shown alongside labels when labels are enabled.
 
 The sidebar's **Bỏ qua giữa hai lần nhận diện (frame)** slider ranges from 0 to 29
-(default 0). A value of 0 processes every frame; 2 processes frames 0, 3, 6, ...;
-4 processes frames 0, 5, 10, ... . This exact sampling pattern is preserved even
-when inference is slow. Stop the video, change this setting and replay to apply it.
-Skipped frames are decoded without retrieving/rendering them and do not run the
-model. Increasing this value reduces the number of predictions, but does not make
-an individual prediction faster or increase the smoothness of the preview.
+(default 0). A value of 0 offers every frame to the detector; 2 offers frames
+0, 3, 6, ...; 4 offers frames 0, 5, 10, ... . **Every video frame is still decoded
+and published**, including frames without detection. Until another prediction is
+ready, the most recent boxes are drawn on the current frame. Boxes are held in
+place, without tracking; a new empty prediction clears them.
+
+Detection runs on a separate thread. If it is busy, a single pending eligible
+frame is replaced by the newest eligible frame, so work cannot build up or stall
+playback. Actual detection frequency may therefore be lower on a slow machine.
+Stop the video, change the skip setting and replay to apply it.
 
 The app locks settings and uploads during playback. **Dừng** requests cancellation;
 it takes effect after the current frame's inference or interrupts a playback wait.
@@ -388,16 +397,17 @@ cleanup, so AppTest and worker-only FPS measurements miss its cost. Restart the
 server after changing this setting. If launching outside the project directory,
 pass `--runner.postScriptGC false` before the script's `--` argument separator.
 
-The worker retains only the latest annotated preview, without a growing frame
-queue. Source FPS and the selected skip count determine playback pacing.
-No wall-clock-based frame dropping is used;
-even videos above 30 FPS retain every selected frame and play slower if needed.
-Detection FPS is the number of completed predictions in a rolling one-second
-window (normalized to elapsed playback time during the first second). The initial warmup prediction
-is excluded from this rate. It includes the effect of playback pacing and is not
-a model-only benchmark. The UI also reports source FPS, inference milliseconds per
-frame, skipped frames and source-time progress. Inference timing covers the
-synchronous prediction call, excluding annotation and preview rendering.
+The playback worker retains only the latest annotated preview. Source FPS paces
+playback, capped at 30 frame publications per second. Every source frame is read;
+source videos above 30 FPS or slow decoding/rendering can still play more slowly.
+Detection latency does not block playback after the initial warmup. Detection
+keeps only one in-flight prediction and one replaceable pending frame. Stop and
+completion wait for an in-flight call to finish before the model can be reused.
+
+Detection FPS counts completed background predictions in a rolling one-second
+window; the initial warmup is excluded. The UI distinguishes displayed frames,
+completed detections and frames without detection. Inference milliseconds cover
+the prediction call, excluding annotation and preview rendering.
 
 Bounding boxes are drawn at source resolution before the complete annotated image
 is scaled into a centered 16:9 preview, with padding for portrait/square videos.

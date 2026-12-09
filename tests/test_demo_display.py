@@ -13,7 +13,8 @@ from src.video_demo import PreviewRefresh, idle_preview
 
 def snapshot(seq=1, status="running"):
     return dict(status=status, preview=idle_preview() if seq else None, preview_seq=seq,
-                fps=3.0, source_fps=30.0, inference_ms=200.0, dropped_frames=2,
+                fps=3.0, source_fps=30.0, inference_ms=200.0, dropped_frames=0,
+                displayed_frames=seq, skipped_detections=2,
                 duration=2.0, position=0.5, elapsed=1.0, processed_frames=seq, error=None)
 
 
@@ -144,6 +145,7 @@ class LiveDisplayTests(unittest.TestCase):
 
             state = dict(status="running", preview=idle_preview(), preview_seq=1, fps=3.0,
                          source_fps=30.0, inference_ms=200.0, dropped_frames=0, duration=2.0,
+                         displayed_frames=1, skipped_detections=0,
                          position=0.5, elapsed=1.0, processed_frames=1, error=None)
             metrics = [column.empty() for column in st.columns(4)]
             image = st.empty()
@@ -164,7 +166,7 @@ class LiveDisplayTests(unittest.TestCase):
             try:
                 for index in range(1, 30):
                     if index == 15:
-                        state.update(preview_seq=2, processed_frames=2)
+                        state.update(preview_seq=2, processed_frames=2, displayed_frames=2)
                     with patch("demo.time.monotonic", return_value=index / 30):
                         callback()
                 state.update(status="complete", position=2.0)
