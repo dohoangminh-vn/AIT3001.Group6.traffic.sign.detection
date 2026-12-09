@@ -40,6 +40,10 @@ def source_fixture(root):
     (root / "split" / "train.txt").write_text("3.png\n")
     (root / "split" / "val.txt").write_text("1.png\n2.png\n")
     (root / "best.pt").write_bytes(b"best weights")
+    manifest = read_json(root / "run_manifest.json")
+    manifest.update(checkpoint_sha256=sha256(root / "best.pt"),
+                    validation_split_sha256=split_hash(split), artifact_uri=None)
+    write_json(root / "run_manifest.json", manifest)
     return split
 
 
@@ -52,6 +56,9 @@ class AnalysisTests(unittest.TestCase):
             cfg.analysis.checkpoint = "wandb://team/project/run_abc_model:best"
             cfg.analysis.run_dir = str(output)
             cfg.analysis.cache_dir = str(Path(temporary) / "cache")
+            cfg.data.root = "/new/dataset"
+            cfg.data.prepared_dir = "/new/prepared"
+            cfg.evaluation.batch_size = 2
             artifact = SimpleNamespace(entity="team", project="project", name="run_abc_model:v2",
                                        download=MagicMock(return_value=str(source)))
             wandb = MagicMock()
@@ -60,43 +67,35 @@ class AnalysisTests(unittest.TestCase):
                 "data.root=/new/dataset", "data.prepared_dir=/new/prepared", "evaluation.batch_size=2",
             ]):
                 inherited, root, checkpoint, actual = resolve_analysis(cfg)
-            self.assertEqual(inherited.model.imgsz, 960)
+            self.assertEqual(inherited.model.imgsz, 640)
             self.assertEqual(inherited.seed, 17)
             self.assertEqual(inherited.data.root, "/new/dataset")
             self.assertEqual(inherited.evaluation.batch_size, 2)
             self.assertEqual(actual, expected)
             self.assertEqual(checkpoint, source / "best.pt")
-            manifest = read_json(root / "run_manifest.json")
+            manifest = read_json(root / "evaluate_run_manifest.json")
             self.assertEqual(manifest["artifact_uri"], "wandb://team/project/run_abc_model:v2")
             self.assertEqual(manifest["checkpoint_sha256"], sha256(checkpoint))
             wandb.Api.return_value.artifact.assert_called_once_with("team/project/run_abc_model:best", type="model")
 
-    def test_threshold_file_rejects_other_checkpoint_or_inference_geometry(self):
+    def test_local_checkpoint_and_implicit_threshold_files_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            expected = source_fixture(root)
+            source_fixture(root)
             cfg = config()
             cfg.analysis.checkpoint = str(root / "best.pt")
-            cfg.analysis.run_dir = str(root)
-            thresholds = root / "thresholds.json"
-            cfg.analysis.thresholds_file = str(thresholds)
-            data = {"checkpoint_sha256": "wrong", "validation_split_sha256": split_hash(expected)}
-            write_json(thresholds, data)
-            with self.assertRaisesRegex(ValueError, "checkpoint_sha256"):
+            with self.assertRaisesRegex(ValueError, "wandb://"):
                 resolve_analysis(cfg)
-            data.update(checkpoint_sha256=sha256(root / "best.pt"), imgsz=640, tile=False, max_detections=300)
-            write_json(thresholds, data)
-            with self.assertRaisesRegex(ValueError, "imgsz"):
-                resolve_analysis(cfg)
-            data.update(imgsz=960, selected_thresholds={"conf": 0.4, "nms_iou": 0.65}, metric_matching_iou=0.6)
-            write_json(thresholds, data)
-            actual, *_ = resolve_analysis(cfg)
-            self.assertEqual(actual.diagnostic.conf, 0.4)
-            self.assertEqual(actual.evaluation.inference.nms_iou, 0.65)
-            self.assertEqual(actual.evaluation.match_iou, 0.6)
-            with patch("src.analysis.task_overrides", return_value=["diagnostic.tile=640"]):
-                with self.assertRaisesRegex(ValueError, "tile"):
-                    resolve_analysis(cfg, "diagnostic")
+            cfg.analysis.checkpoint = "wandb://team/project/run_abc_model:v2"
+            cfg.analysis.run_dir = str(root / "analysis")
+            cfg.analysis.thresholds_file = str(root / "thresholds.json")
+            artifact = SimpleNamespace(entity="team", project="project", name="run_abc_model:v2",
+                                       download=MagicMock(return_value=str(root)))
+            wandb = MagicMock()
+            wandb.Api.return_value.artifact.return_value = artifact
+            with patch.dict("sys.modules", {"wandb": wandb}):
+                with self.assertRaisesRegex(ValueError, "explicit evaluation"):
+                    resolve_analysis(cfg)
 
     def test_prepared_split_must_match_source(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -120,7 +119,7 @@ class AnalysisTests(unittest.TestCase):
                     raise RuntimeError("CUDA out of memory")
             self.assertNotEqual(first, second)
             self.assertTrue(first.is_dir())
-            entry = read_json(root / "run_manifest.json")["stages"]["evaluation/baseline"]
+            entry = read_json(root / "run_manifest.json")["stages"]["evaluation/val/baseline"]
             self.assertEqual(entry["status"], "failed")
             self.assertIn("CUDA", entry["error"])
 

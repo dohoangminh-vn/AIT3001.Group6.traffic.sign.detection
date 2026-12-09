@@ -1,10 +1,13 @@
 """Evaluate a trained YOLO checkpoint on nested ground-truth area ranges."""
 
-import ast
 import csv
-import json
 import math
 from pathlib import Path
+
+from src.evaluation_common import (
+    _load_validation_ground_truth, _mean_valid, _precision_metrics,
+    evaluate_coco_predictions, validate_inference_config,
+)
 
 
 DEFAULT_AREA_CUTOFFS = (128, 256, 512, 1024)
@@ -12,121 +15,11 @@ DEFAULT_AREA_CUTOFFS = (128, 256, 512, 1024)
 
 def validate_evaluation_config(inference_cfg, area_cutoffs):
     """Validate shared thresholds before building either backend's evaluator."""
-    score = float(inference_cfg["score_threshold"])
-    nms_iou = float(inference_cfg["nms_iou"])
-    max_detections = int(inference_cfg["max_detections"])
-    if not 0.0 <= score <= 1.0:
-        raise ValueError("evaluation.inference.score_threshold must be in [0, 1]")
-    if not 0.0 <= nms_iou <= 1.0:
-        raise ValueError("evaluation.inference.nms_iou must be in [0, 1]")
-    if max_detections < 1:
-        raise ValueError("evaluation.inference.max_detections must be positive")
+    validate_inference_config(inference_cfg)
     cutoffs = tuple(int(value) for value in area_cutoffs)
     if not cutoffs or any(value <= 0 for value in cutoffs) or len(set(cutoffs)) != len(cutoffs):
         raise ValueError("evaluation.small_object_area_cutoffs_px2 must contain unique positive values")
     return cutoffs
-
-
-def _mean_valid(values):
-    values = [float(value) for value in values if math.isfinite(float(value)) and float(value) >= 0]
-    return sum(values) / len(values) if values else None
-
-
-def _precision_metrics(precision, iou_thresholds):
-    """Average COCO precision tensor over recall, classes, and valid IoUs."""
-    thresholds = [float(value) for value in iou_thresholds]
-    iou_index = min(range(len(thresholds)), key=lambda index: abs(thresholds[index] - 0.5))
-    if hasattr(precision, "shape"):
-        tensor_shape = precision.shape
-    else:
-        dimensions = []
-        current = precision
-        while isinstance(current, (list, tuple)):
-            dimensions.append(len(current))
-            current = current[0]
-        tensor_shape = dimensions
-    max_det_index = tensor_shape[-1] - 1
-    area_index = 0
-    ap50_values = []
-    ap_values = []
-    for threshold_index in range(tensor_shape[0]):
-        for recall_index in range(tensor_shape[1]):
-            for class_index in range(tensor_shape[2]):
-                value = precision[threshold_index][recall_index][class_index][area_index][max_det_index]
-                if float(value) >= 0:
-                    ap_values.append(float(value))
-                    if threshold_index == iou_index:
-                        ap50_values.append(float(value))
-    return _mean_valid(ap50_values), _mean_valid(ap_values)
-
-
-def _load_validation_ground_truth(data_root, prepared_dir):
-    from src.data import prepared_annotation_csv, resolve_data_root
-    data_root = resolve_data_root(data_root)
-    prepared_dir = Path(prepared_dir).expanduser().resolve()
-    split_path = prepared_dir / "split.json"
-    if not split_path.is_file():
-        raise FileNotFoundError(f"Prepared split manifest not found: {split_path}")
-    split = json.loads(split_path.read_text(encoding="utf-8"))
-    source = prepared_annotation_csv(data_root, prepared_dir)
-    if not source.is_file():
-        raise FileNotFoundError(f"Annotation CSV not found: {source}")
-    val_ids = {int(value) for value in split["splits"]["val"]}
-
-    image_map = {}
-    annotation_map = {}
-    category_names = {}
-    seen = set()
-    with source.open(encoding="utf-8-sig", newline="") as stream:
-        for line_number, row in enumerate(csv.DictReader(stream), 2):
-            image_id = int(row["image_id"])
-            if image_id not in val_ids:
-                continue
-            try:
-                category_id = int(row["category_id"]) - 1
-                bbox = tuple(map(float, ast.literal_eval(row["bbox"])))
-                if len(bbox) != 4 or not all(math.isfinite(value) for value in bbox):
-                    raise ValueError("bbox must have four finite coordinates")
-                x, y, width, height = bbox
-                if x < 0 or y < 0 or width <= 0 or height <= 0:
-                    raise ValueError("bbox coordinates and dimensions are invalid")
-                image = {
-                    "id": image_id,
-                    "file_name": row["file_name"],
-                    "width": int(row["width"]),
-                    "height": int(row["height"]),
-                }
-                if image_id in image_map and image_map[image_id] != image:
-                    raise ValueError(f"Inconsistent image metadata for image_id={image_id}")
-                image_map[image_id] = image
-                category_names[category_id] = row["supercategory"]
-                key = (image_id, category_id, bbox)
-                if key in seen:
-                    continue
-                seen.add(key)
-                annotation_map.setdefault(image_id, []).append({
-                    "image_id": image_id,
-                    "category_id": category_id,
-                    "bbox": [x, y, width, height],
-                    "area": width * height,
-                    "iscrowd": 0,
-                })
-            except (KeyError, TypeError, ValueError, SyntaxError) as error:
-                raise ValueError(f"{source}, row {line_number}: {error}") from error
-
-    missing = val_ids - set(image_map)
-    if missing:
-        raise ValueError(f"Validation split contains images without labeled annotations: {sorted(missing)[:10]}")
-    images = [image_map[image_id] for image_id in sorted(image_map)]
-    annotations = []
-    for image_id in sorted(annotation_map):
-        for annotation in annotation_map[image_id]:
-            annotation["id"] = len(annotations) + 1
-            annotations.append(annotation)
-    categories = [{"id": category_id, "name": name}
-                  for category_id, name in sorted(category_names.items())]
-    dataset = {"images": images, "annotations": annotations, "categories": categories}
-    return dataset, image_map
 
 
 def _run_coco_area_eval(dataset, predictions, cutoff):
@@ -154,30 +47,6 @@ def _run_coco_area_eval(dataset, predictions, cutoff):
     evaluator.evaluate()
     evaluator.accumulate()
     return _precision_metrics(evaluator.eval["precision"], evaluator.params.iouThrs)
-
-
-def evaluate_coco_predictions(dataset, predictions):
-    """Return common COCO AP50 and AP50:95 for predictions in original coordinates."""
-    try:
-        from pycocotools.coco import COCO
-        from pycocotools.cocoeval import COCOeval
-    except ImportError as error:
-        raise RuntimeError("pycocotools is required for validation evaluation") from error
-    coco_gt = COCO()
-    coco_gt.dataset = dataset
-    coco_gt.createIndex()
-    if predictions:
-        coco_dt = coco_gt.loadRes(predictions)
-    else:
-        coco_dt = COCO()
-        coco_dt.dataset = {"images": dataset["images"], "categories": dataset["categories"], "annotations": []}
-        coco_dt.createIndex()
-    evaluator = COCOeval(coco_gt, coco_dt, "bbox")
-    evaluator.params.imgIds = [image["id"] for image in dataset["images"]]
-    evaluator.evaluate()
-    evaluator.accumulate()
-    evaluator.summarize()
-    return float(evaluator.stats[1]), float(evaluator.stats[0])
 
 
 def log_small_object_metrics(dataset, predictions, output_csv, run,

@@ -548,13 +548,15 @@ def _error_records(image_name, ground_truths, predictions, matching, names):
     return records
 
 
-def _load_dataset(data_yaml):
+def _load_dataset(data_yaml, split="val"):
     data_yaml = Path(data_yaml)
     config = yaml.safe_load(data_yaml.read_text(encoding="utf-8"))
     dataset_root = Path(config.get("path") or data_yaml.parent)
     if not dataset_root.is_absolute():
         dataset_root = (data_yaml.parent / dataset_root).resolve()
-    validation = config["val"]
+    if split not in ("val", "test") or split not in config:
+        raise ValueError(f"Dataset has no requested evaluation split: {split}")
+    validation = config[split]
     if isinstance(validation, list):
         raise ValueError("Diagnostic mode expects one validation image directory")
     val_path = Path(validation)
@@ -584,7 +586,7 @@ def _load_dataset(data_yaml):
         names = {int(key): str(value) for key, value in names_config.items()}
     else:
         raise ValueError("data.yaml names must be a list or class-ID mapping")
-    label_dir = data_yaml.parent / "labels" / "val"
+    label_dir = dataset_root / "labels" / split
     return image_paths, label_dir, names
 
 
@@ -607,9 +609,8 @@ def run_diagnostics(cfg):
         with analysis_stage(root, "diagnostics", cfg) as output:
             data_yaml = prepare_analysis(cfg, expected)
             cfg.diagnostic.checkpoint = str(checkpoint)
-            if cfg.model.backend == "yolo":
-                from ultralytics import settings
-                settings.update({"wandb": False})
+            from ultralytics import settings
+            settings.update({"wandb": False})
             _run_diagnostics(cfg, data_yaml, output, checkpoint)
             report = read_json(output / "report.json")
             source = read_json(analysis_manifest_path(root, cfg))
@@ -648,17 +649,17 @@ def _diagnostic_device_ids(value):
 
 
 def _diagnostic_prediction_worker(checkpoint, image_paths, output_path, device, batch_size,
-                                  imgsz, confidence, nms_iou, max_detections, amp, tile):
+                                  imgsz, confidence, nms_iou, max_detections, amp, tile, backend="yolo",
+                                  anchor_sizes=None, tile_overlap=0.2):
     """Predict one diagnostic image shard and return CPU-only boxes."""
-    from ultralytics import YOLO, settings
-
-    settings.update({"wandb": False})
-    model = YOLO(checkpoint)
+    from src.inference import load_model
+    model = load_model(checkpoint, backend, anchor_sizes=anchor_sizes) if anchor_sizes is not None else load_model(checkpoint, backend)
+    predict_kwargs = {"tile_overlap": float(tile_overlap)} if backend == "fasterrcnn" and tile is not False else {}
     results = model.predict(
         source=image_paths, stream=True, save=False, verbose=False,
         conf=float(confidence), iou=float(nms_iou), max_det=int(max_detections),
         batch=int(batch_size), half=bool(amp), imgsz=int(imgsz), tile=tile,
-        device=int(device), workers=0,
+        device=int(device), workers=0, **predict_kwargs,
     )
     rows = []
     for image_path, result in zip(image_paths, results, strict=True):
@@ -679,6 +680,10 @@ def _predict_diagnostic_shards(checkpoint, image_paths, cfg, devices):
             if not shard:
                 continue
             output_path = str(Path(temporary) / f"predictions-gpu-{device}.json")
+            anchor_sizes = getattr(cfg.model, "anchor_sizes", None)
+            extra_args = (list(anchor_sizes), float(getattr(getattr(cfg.model, "tiling", None), "overlap", 0.2))) if (
+                anchor_sizes is not None or (getattr(cfg.model, "backend", "yolo") == "fasterrcnn" and cfg.diagnostic.tile is not False)
+            ) else ()
             process = context.Process(
                 target=_diagnostic_prediction_worker,
                 args=(str(checkpoint), [str(path.resolve()) for path in shard], output_path,
@@ -686,7 +691,8 @@ def _predict_diagnostic_shards(checkpoint, image_paths, cfg, devices):
                       int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
                       float(cfg.diagnostic.conf), float(cfg.diagnostic.nms_iou),
                       int(cfg.diagnostic.max_detections), bool(cfg.diagnostic.amp),
-                      cfg.diagnostic.tile),
+                      cfg.diagnostic.tile, getattr(cfg.model, "backend", "yolo"),
+                      *extra_args),
                 name=f"diagnostic-gpu-{device}",
             )
             process.start()
@@ -761,37 +767,29 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
         raise ValueError("diagnostic.correct_samples must be nonnegative")
     random.Random(cfg.seed).shuffle(image_paths)
 
-    if cfg.model.backend == "fasterrcnn" and len(devices) > 1:
-        raise ValueError("Faster R-CNN diagnostics currently supports one device")
-    if cfg.model.backend not in {"yolo", "fasterrcnn"}:
-        raise ValueError(f"Unsupported diagnostic backend: {cfg.model.backend}")
-    if cfg.model.backend == "yolo":
-        try:
-            from ultralytics import YOLO
-        except ImportError as exc:
-            raise RuntimeError("Install the pinned dependencies from requirements.txt to run diagnostics") from exc
+    try:
+        from ultralytics import YOLO
+    except ImportError as exc:
+        raise RuntimeError("Install the pinned dependencies from requirements.txt to run diagnostics") from exc
 
     output_root = Path(cfg.output_dir).expanduser().resolve()
     with tempfile.TemporaryDirectory(prefix="traffic-sign-diagnose-") as temporary:
         checkpoint_path = checkpoint or resolve_diagnostic_checkpoint(reference, temporary)
-        if cfg.model.backend == "fasterrcnn":
-            from src.fasterrcnn_analysis import collect_validation_predictions
-            records, _, _, _ = collect_validation_predictions(
-                cfg,
-                checkpoint_path,
-                cfg.diagnostic,
-                score_threshold=confidence,
-                nms_iou=float(inference.nms_iou),
-                max_detections=int(inference.max_detections),
-            )
-            predictions_by_image = {record["image"]: record["predictions"] for record in records}
-            prediction_items = ((path, predictions_by_image.get(path.name, [])) for path in image_paths)
-        elif len(devices) > 1:
+        if len(devices) > 1:
             predictions_by_image = _predict_diagnostic_shards(checkpoint_path, image_paths, cfg, devices)
             prediction_items = ((path, predictions_by_image[str(path.resolve())]) for path in image_paths)
         else:
-            model = YOLO(str(checkpoint_path))
+            from src.inference import load_model
+            backend = getattr(cfg.model, "backend", "yolo")
+            anchor_sizes = getattr(cfg.model, "anchor_sizes", None)
+            model = (load_model(checkpoint_path, backend, anchor_sizes=list(anchor_sizes))
+                     if anchor_sizes is not None else load_model(checkpoint_path, backend))
             device = devices[0]
+            predict_kwargs = {}
+            if backend == "fasterrcnn" and cfg.diagnostic.tile is not False:
+                tiling_cfg = getattr(cfg.model, "tiling", None)
+                if tiling_cfg is not None and getattr(tiling_cfg, "overlap", None) is not None:
+                    predict_kwargs["tile_overlap"] = float(tiling_cfg.overlap)
             prediction_stream = model.predict(
                 source=[str(path) for path in image_paths],
                 stream=True,
@@ -805,6 +803,7 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
                 imgsz=int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
                 tile=cfg.diagnostic.tile,
                 device=int(device) if device.isdigit() else device,
+                **predict_kwargs,
             )
             prediction_items = ((path, _read_predictions(result)) for path, result in
                                 zip(image_paths, prediction_stream, strict=True))
@@ -921,7 +920,6 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
 
         _write_diagnostic_tables(output_dir, names, class_counts, all_errors, image_rows, example_limit)
         report = {
-            "backend": cfg.model.backend,
             "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "checkpoint": str(reference),
             "validation_images": len(image_paths),
@@ -933,19 +931,9 @@ def _run_diagnostics(cfg, prepared_yaml=None, destination=None, checkpoint=None)
             "nms_iou_threshold": float(inference.nms_iou),
             "max_detections": int(inference.max_detections),
             "device": ",".join(devices),
-            "half_precision": use_half if cfg.model.backend == "yolo" else False,
-            "amp_autocast": use_half if cfg.model.backend == "fasterrcnn" else False,
-            "imgsz": (
-                int(getattr(getattr(cfg.model, "tiling", None), "tile_size", 640))
-                if cfg.model.backend == "fasterrcnn"
-                and (bool(cfg.diagnostic.tile) or bool(getattr(getattr(cfg.model, "tiling", None), "enabled", False)))
-                else int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz))
-            ),
-            "tile": (
-                cfg.diagnostic.tile
-                if cfg.model.backend == "yolo"
-                else bool(cfg.diagnostic.tile) or bool(getattr(getattr(cfg.model, "tiling", None), "enabled", False))
-            ),
+            "half_precision": use_half,
+            "imgsz": int(getattr(cfg.diagnostic, "imgsz", cfg.model.imgsz)),
+            "tile": cfg.diagnostic.tile,
             "class_names": {str(key): value for key, value in names.items()},
             "data_csv_sha256": preparation.get("csv_sha256"),
             "effective_csv_sha256": preparation.get("effective_csv_sha256"),

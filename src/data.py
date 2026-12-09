@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 from PIL import Image
+from src.splits import validate_partition
 
 from src.annotation_cleaning import AUDIT_FIELDS, CLEANING_POLICY, clean_annotations, cleaning_reports, csv_text
 from src.annotation_corrections import (
@@ -236,7 +237,7 @@ def preparation_options(data_cfg, expected_split=None):
     threshold = getattr(data_cfg, "same_class_merge_iou", None)
     manifest = getattr(data_cfg, "split_manifest", None)
     corrections = getattr(data_cfg, "annotation_corrections", None)
-    if expected_split is not None and (threshold is not None or manifest is not None or corrections is not None):
+    if expected_split is not None and manifest is None:
         manifest = expected_split
     return {"same_class_merge_iou": threshold, "split_manifest": manifest,
             "annotation_corrections": corrections}
@@ -248,18 +249,7 @@ def _reuse_split(images, split_manifest, csv_hash):
     source_hash = manifest.get("preparation", {}).get("csv_sha256")
     if source_hash != csv_hash:
         raise ValueError("Split manifest belongs to a different annotation CSV")
-    splits = manifest.get("splits", {})
-    train, val = splits.get("train", []), splits.get("val", [])
-    if (not isinstance(train, list) or not isinstance(val, list)
-            or not train or not val or any(type(image_id) is not int for image_id in train + val)
-            or len(set(train)) != len(train) or len(set(val)) != len(val)
-            or set(train) & set(val) or set(train) | set(val) != set(images)):
-        raise ValueError("Split manifest must partition every labeled image exactly once into nonempty train/val sets")
-    train_streets = {images[image_id]["street_id"] for image_id in train}
-    val_streets = {images[image_id]["street_id"] for image_id in val}
-    if train_streets & val_streets:
-        raise ValueError("Split manifest must not place the same street in train and validation")
-    return sorted(train), sorted(val), sorted(train_streets), sorted(val_streets)
+    return validate_partition(manifest.get("splits", {}), images)
 
 
 def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_iou=None,
@@ -281,9 +271,14 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
     # Always balance the original, exact-deduplicated labels, before near-duplicate cleaning.
     if split_manifest is None:
         train_ids, val_ids, train_streets, val_streets = split_by_street(images, seed, val_fraction)
+        split = {"train": train_ids, "val": val_ids}
+        street_ids = {"train": train_streets, "val": val_streets}
     else:
-        train_ids, val_ids, train_streets, val_streets = _reuse_split(images, split_manifest, signature["csv_sha256"])
-    split = {"train": train_ids, "val": val_ids}
+        split, street_ids = _reuse_split(images, split_manifest, signature["csv_sha256"])
+        train_ids, val_ids = split["train"], split["val"]
+        train_streets, val_streets = street_ids["train"], street_ids["val"]
+    if "test" in split:
+        signature["split_policy"] = "preserve_train_split_validation_by_street_v1"
     effective_text = None
     if same_class_merge_iou is not None:
         retained, audit, near_stats = clean_annotations(records, same_class_merge_iou)
@@ -325,9 +320,19 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
         "train_bbox_counts_by_class": bbox_counts(train_ids),
         "val_bbox_counts_by_class": bbox_counts(val_ids),
     }
+    if "test" in split:
+        split_stats.update(test_image_count=len(split["test"]),
+                           test_image_fraction=len(split["test"]) / len(images),
+                           test_street_count=len(street_ids["test"]),
+                           test_bbox_counts_by_class=bbox_counts(split["test"]))
     manifest = {"preparation": signature, "splits": split,
-                "street_ids": {"train": train_streets, "val": val_streets},
+                "street_ids": street_ids,
                 "split_stats": split_stats, "annotation_stats": annotation_stats}
+    if split_manifest is not None:
+        source_manifest = (split_manifest if isinstance(split_manifest, dict) else
+                           json.loads(Path(split_manifest).expanduser().read_text(encoding="utf-8")))
+        if "derivation" in source_manifest:
+            manifest["derivation"] = source_manifest["derivation"]
     manifest_path = output / "split.json"
     reused = manifest_path.exists()
     if reused and json.loads(manifest_path.read_text(encoding="utf-8")) != manifest:
@@ -384,8 +389,8 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
             path.write_text("".join(images[i]["file_name"] + "\n" for i in ids), encoding="utf-8")
     data_yaml = output / "data.yaml"
     if not reused or not data_yaml.exists():
-        data_yaml.write_text(yaml.safe_dump({"path": str(output), "train": "images/train",
-                                            "val": "images/val", "names": names},
+        data_yaml.write_text(yaml.safe_dump({"path": str(output),
+                                            **{subset: f"images/{subset}" for subset in split}, "names": names},
                                            allow_unicode=True, sort_keys=False), encoding="utf-8")
     if not reused:
         if effective_text is not None:
@@ -428,6 +433,7 @@ def prepare(root, prepared_dir, seed=42, val_fraction=0.2, *, same_class_merge_i
                             "effective_csv_sha256": signature["effective_csv_sha256"]}, indent=2), encoding="utf-8")
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"{'Reused' if reused else 'Prepared'} {len(train_ids)} train / {len(val_ids)} val images "
+          f"/ {len(split.get('test', []))} test images "
           f"({len(val_ids) / len(images):.1%} val across {len(val_streets)} streets); "
           f"removed {annotation_stats['duplicate_annotations_removed']} duplicate annotations, "
           f"merged {annotation_stats.get('near_duplicate_annotations_removed', 0)} near-duplicate annotations, "

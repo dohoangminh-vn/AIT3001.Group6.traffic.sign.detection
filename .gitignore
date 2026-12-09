@@ -11,5 +11,7 @@ __pycache__/
 *.pt
 .env
 output/
-AGENTS.md
 docs/
+/Traffic_Sign
+overleaf/
+AGENTS.md

@@ -18,6 +18,8 @@ training_validation:
   nms_iou: 0.75
   max_detections: 300
 evaluation:
+  split: val  # val or test; training, tuning and diagnostics always use val.
+  ground_truth: artifact  # artifact or clean; clean applies explicit data.* annotation settings.
   # Evaluation has its own inference controls; these are not read from the training artifact.
   imgsz: ${model.imgsz}
   batch_size: 16
@@ -34,7 +36,19 @@ evaluation:
     nms_iou: 0.75
     max_detections: 300
 
-  small_object_area_cutoffs_px2: [128, 256, 512, 1024]
+  small_object_area_cutoffs_px2: [128, 256, 512, 1024]  # Legacy Faster R-CNN settings.
+
+# Runtime settings come from evaluation.*. Reuse sample_manifest/compare_to across models.
+small_evaluation:
+  ground_truth: artifact  # artifact or clean; clean uses explicit data.* annotation settings.
+  area_cutoffs_px2: [128, 256, 512, 1024]
+  small_area_px2: 1024
+  localization_min_iou: 0.1
+  examples_per_error: 3
+  sample_seed: 42
+  sample_count: 6
+  sample_manifest: null
+  compare_to: null  # Previous small_evaluation attempt; reuses samples and renders pairs.
 
 diagnostic:
   localization_min_iou: 0.1

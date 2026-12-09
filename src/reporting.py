@@ -14,6 +14,51 @@ from uuid import uuid4
 from src.analysis import read_json, write_csv, write_json
 
 
+def report_manifest(root):
+    """Combine independent stage manifests without replacing training provenance."""
+    path = root / "run_manifest.json"
+    manifest = read_json(path) if path.is_file() else {}
+    for name in ("evaluate_run_manifest.json", "small_evaluate_run_manifest.json", "tune_run_manifest.json", "diagnostic_run_manifest.json"):
+        path = root / name
+        if not path.is_file():
+            continue
+        stage_manifest = read_json(path)
+        if manifest.get("run_id") and stage_manifest.get("run_id") != manifest["run_id"]:
+            raise ValueError("Report stage belongs to a different source run")
+        if (manifest.get("checkpoint_sha256") and stage_manifest.get("checkpoint_sha256")
+                and manifest["checkpoint_sha256"] != stage_manifest["checkpoint_sha256"]):
+            raise ValueError("Report stages contain different weights")
+        for key, value in stage_manifest.items():
+            if key != "stages":
+                if key in {"artifact_uri", "checkpoint_sha256", "model_upload", "context_source"}:
+                    manifest[key] = value
+                else:
+                    manifest.setdefault(key, value)
+        manifest.setdefault("stages", {}).update(stage_manifest.get("stages", {}))
+    return manifest
+
+
+def _evaluation_pairs(root, manifest):
+    root = root.resolve()
+    for prefix in ("evaluation", "evaluation/val", "evaluation/test"):
+        keys = [f"{prefix}/{variant}" for variant in ("baseline", "tuned")]
+        entries = [manifest.get("stages", {}).get(key, {}) for key in keys]
+        if not all(entry.get("status") == "complete" for entry in entries):
+            continue
+        summaries = []
+        for entry in entries:
+            directory = (root / entry["path"]).resolve()
+            directory.relative_to(root)
+            summaries.append(read_json(directory / "metrics.json"))
+        first, second = summaries
+        first_hash = first.get("evaluation_split_sha256", first.get("validation_split_sha256"))
+        second_hash = second.get("evaluation_split_sha256", second.get("validation_split_sha256"))
+        if (first.get("evaluation_split", "val") != second.get("evaluation_split", "val")
+                or not first_hash or first_hash != second_hash):
+            continue
+        yield prefix, keys, summaries
+
+
 def rows(path):
     if not path.is_file():
         return []
@@ -53,13 +98,12 @@ def _plot(path, title, labels, series, xlabel="", ylabel="", bars=False, selecte
 
 
 def _evaluation_plots(directory):
+    source = read_json(directory / "metrics.json").get("ap_source", "ultralytics")
     operating = {row["class_id"]: row for row in rows(directory / "operating_metrics.csv")}
     ap = rows(directory / "class_ap.csv")
-    summary = read_json(directory / "metrics.json")
-    backend_label = "Faster R-CNN (COCO)" if summary.get("backend") == "fasterrcnn" else "Ultralytics"
     if ap:
         labels = [f"{row['class_name']} (n={operating.get(row['class_id'], {}).get('gt_count', '?')})" for row in ap]
-        _plot(directory / "class_ap.png", f"AP by class — {backend_label}", labels,
+        _plot(directory / "class_ap.png", f"AP by class — {source}", labels,
               {"AP50": [number(row["ap50"]) for row in ap], "AP50:95": [number(row["ap50_95"]) for row in ap]}, ylabel="AP", bars=True)
     native = defaultdict(lambda: defaultdict(list))
     axes = {}
@@ -69,7 +113,7 @@ def _evaluation_plots(directory):
     for curve, classes in native.items():
         filename = re.sub(r"[^a-zA-Z0-9_-]", "_", curve)
         points = next(iter(classes.values()))
-        _plot(directory / f"{filename}.png", f"{curve} — Ultralytics (class curves)",
+        _plot(directory / f"{filename}.png", f"{curve} — {source} (class curves)",
               [point[0] for point in points], {name: [point[1] for point in values] for name, values in classes.items()}, *axes[curve])
     confidence = rows(directory / "confidence_metrics.csv")
     if confidence:
@@ -81,7 +125,7 @@ def _evaluation_plots(directory):
     if small:
         _plot(directory / "small_object_ap.png", "Small-object AP and recall — cumulative area cutoffs (original pixels)",
               [f"<{row['area_cutoff_px2_exclusive']} px²\nn={row['gt_bbox_count']}" for row in small],
-              {"COCO AP50": [number(row["ap50"]) for row in small],
+              {"COCO mAP50": [number(row["ap50"]) for row in small],
                "COCO mAP50:95": [number(row["ap50_95"]) for row in small],
                "Recall_small": [number(row.get("recall_small")) for row in small]},
               ylabel="Score", bars=True)
@@ -201,9 +245,10 @@ def _diagnostic_details(directory, url):
 def report_files(root):
     """Only known report locations; never include arbitrary run-root images or checkpoints."""
     root = Path(root).resolve()
-    manifest = read_json(root / "run_manifest.json")
+    manifest = report_manifest(root)
     candidates = [root / name for name in ("index.html", "run_manifest.json", "resolved_config.yaml", "overrides.yaml", "environment.json")]
-    candidates += [root / "split" / name for name in ("split.json", "train.txt", "val.txt")]
+    candidates += [root / "split" / name for name in ("split.json", "train.txt", "val.txt", "test.txt")]
+    candidates += [root / name for name in ("evaluate_run_manifest.json", "small_evaluate_run_manifest.json", "tune_run_manifest.json", "diagnostic_run_manifest.json")]
     for name in ("training", "logs"):
         candidates.extend((root / name).rglob("*"))
     for entry in manifest.get("stages", {}).values():
@@ -211,9 +256,8 @@ def report_files(root):
             directory = (root / entry["path"]).resolve()
             directory.relative_to(root)
             candidates.extend(directory.rglob("*"))
-    if all(manifest.get("stages", {}).get(key, {}).get("status") == "complete"
-           for key in ("evaluation/baseline", "evaluation/tuned")):
-        candidates.extend((root / "evaluation").glob("comparison*"))
+    for prefix, _, _ in _evaluation_pairs(root, manifest):
+        candidates.extend((root / prefix).glob("comparison*"))
     allowed = {".csv", ".json", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".html", ".log"}
     result = []
     for path in candidates:
@@ -229,14 +273,15 @@ def report_files(root):
             continue
         if relative.parts[0] == "logs" and path.suffix != ".log":
             continue
-        if path.suffix.lower() in allowed or relative.as_posix() in {"split/train.txt", "split/val.txt"}:
+        if path.suffix.lower() in allowed or (path.name in {"train.txt", "val.txt", "test.txt"}
+                                              and path.parent.name == "split"):
             result.append(path)
     return sorted(set(result))
 
 
 def render_report(root):
     root = Path(root).resolve()
-    manifest = read_json(root / "run_manifest.json")
+    manifest = report_manifest(root)
     esc = html.escape
 
     def url(path):
@@ -246,9 +291,18 @@ def render_report(root):
         return f'<figure><a href="{url(path)}"><img loading="lazy" src="{url(path)}" alt="{esc(path.stem)}"></a><figcaption>{esc(path.stem)}</figcaption></figure>'
 
     sections = []
-    evaluations = {}
     titles = {"evaluation/baseline": "Best model — baseline", "evaluation/tuned": "Best model — tuned",
               "tuning": "Threshold tuning", "diagnostics/baseline": "Detection errors — baseline", "diagnostics/tuned": "Detection errors — tuned"}
+    for subset in ("val", "test"):
+        for variant in ("baseline", "tuned"):
+            key = f"evaluation/{subset}/{variant}"
+            if key in manifest.get("stages", {}):
+                titles[key] = f"Best model — {subset} — {variant}"
+    for subset in ("val", "test"):
+        for variant in ("baseline", "tuned"):
+            key = f"small_evaluation/{subset}/{variant}"
+            if key in manifest.get("stages", {}):
+                titles[key] = f"Small traffic signs — {subset} — {variant}"
     for key, title in titles.items():
         entry = manifest.get("stages", {}).get(key, {})
         status = entry.get("status", "not_run")
@@ -259,15 +313,28 @@ def render_report(root):
             if key.startswith("evaluation"):
                 _evaluation_plots(directory)
                 summary = read_json(directory / "metrics.json")
-                evaluations[key] = summary
-                ap_metrics = summary.get("ultralytics") or summary.get("fasterrcnn") or summary["coco"]
-                cards = {"mAP50": ap_metrics["map50"], "mAP50:95": ap_metrics["map50_95"],
+                ap = summary.get("ap", summary.get("ultralytics", {}))
+                cards = {"mAP50": ap["map50"], "mAP50:95": ap["map50_95"],
                          **{name: summary["operating"][name] for name in ("precision", "recall", "f1")}}
                 content += '<div class="cards">' + ''.join(
                     f'<div class="card"><span>{esc(label)}</span><strong>{value:.3f}</strong></div>' for label, value in cards.items()) + '</div>'
-                content += f'<p>Validation images: {summary.get("validation_images", "N/A")}; operating confidence: {summary["confidence"]}; matching IoU: {summary.get("match_iou", "N/A")}</p>'
+                content += f'<p>AP source: {esc(summary.get("ap_source", "ultralytics"))}</p>'
+                subset = summary.get("evaluation_split", "val")
+                content += f'<p>Evaluation split: {esc(subset)}; images: {summary.get("evaluation_images", summary.get("validation_images", "N/A"))}; operating confidence: {summary["confidence"]}; matching IoU: {summary.get("match_iou", "N/A")}</p>'
+                if summary.get("previously_used_for_model_selection"):
+                    content += '<p>This subset was part of the validation set used to select this checkpoint; it is not an independent test.</p>'
+                if summary.get("train_membership_verified") is False:
+                    content += '<p>Training membership could not be verified from this artifact.</p>'
                 content += '<details><summary>Evaluation settings and provenance</summary><pre>' + esc(json.dumps(summary, indent=2, ensure_ascii=False)) + '</pre></details>'
-                content += f'<p>Small-object AP and Recall_small use cumulative area cutoffs. Recall_small uses the configured operating confidence and matching IoU; the separate size-recall table uses disjoint area ranges. Empty groups: N/A; AP confidence = {summary.get("ap_confidence", 0.001)}.</p>'
+                if (directory / "small_object_metrics.csv").is_file():
+                    content += '<p>Small-object AP and Recall_small use cumulative area cutoffs. Recall_small uses the configured operating confidence and matching IoU; the separate size-recall table uses disjoint area ranges. Empty groups: N/A; AP confidence = 0.001.</p>'
+            elif key.startswith("small_evaluation/"):
+                summary = read_json(directory / "metrics.json")
+                cards = {"mAP50_small": summary["map50_small"], "mAP50–95_small": summary["map50_95_small"], "Recall_small": summary["recall_small"]}
+                content += '<div class="cards">' + ''.join(
+                    f'<div class="card"><span>{esc(label)}</span><strong>{"N/A" if value is None else f"{value:.3f}"}</strong></div>'
+                    for label, value in cards.items()) + '</div>'
+                content += f'<p><a href="{url(directory / "index.html")}">Open small-sign metrics, error examples and fixed comparison images</a></p>'
             elif key == "tuning":
                 _tuning_plots(directory)
                 content += '<p>Thresholds were selected on validation; these are not independent test results.</p>'
@@ -298,16 +365,12 @@ def render_report(root):
             else:
                 content = ''.join(figure(path) for path in charts) + content
         sections.append(f'<section><h2>{esc(title)}</h2>{content}</section>')
-    if len(evaluations) == 2:
-        baseline, tuned = evaluations["evaluation/baseline"], evaluations["evaluation/tuned"]
-        comparison = []
-        for label, data in (("baseline", baseline), ("tuned", tuned)):
-            ap_metrics = data.get("ultralytics") or data.get("fasterrcnn") or data["coco"]
-            comparison.append({"variant": label, **ap_metrics, **data["operating"]})
-        write_csv(root / "evaluation" / "comparison.csv", comparison)
+    for prefix, _, (baseline, tuned) in _evaluation_pairs(root, manifest):
+        comparison = [{"variant": label, **data.get("ap", data.get("ultralytics", {})), **data["operating"]} for label, data in (("baseline", baseline), ("tuned", tuned))]
+        write_csv(root / prefix / "comparison.csv", comparison)
         for metrics, filename in ((("precision", "recall", "f1"), "comparison_scores.png"), (("fp", "fn"), "comparison_errors.png")):
-            path = root / "evaluation" / filename
-            _plot(path, "Baseline vs tuned — same validation split", list(metrics),
+            path = root / prefix / filename
+            _plot(path, f"Baseline vs tuned — same {baseline.get('evaluation_split', 'val')} split", list(metrics),
                   {row["variant"]: [number(row[key]) for key in metrics] for row in comparison}, bars=True)
             sections.append(figure(path))
     # Existing report files are linked, including CSVs, JSON and configs.
@@ -339,7 +402,7 @@ document.getElementById('class-filter').addEventListener('input',filterGallery);
 
 def export_reports(run_dir, export_dir):
     root = Path(run_dir).expanduser().resolve()
-    manifest = read_json(root / "run_manifest.json")
+    manifest = report_manifest(root)
     training = root / "training"
     training.mkdir(exist_ok=True)
     for name in ("results.csv", "args.yaml"):

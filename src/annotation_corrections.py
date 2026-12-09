@@ -118,7 +118,8 @@ def apply_corrections(records, fields, names, patch, source_hash, same_class_mer
     if (manifest.get("base_effective_csv_sha256") != base_hash
             or manifest.get("same_class_merge_iou") != same_class_merge_iou):
         raise ValueError("Annotation corrections base snapshot or cleaning policy differs from the review")
-    if manifest.get("split_manifest", {}).get("splits") != split:
+    from src.splits import same_train_pool
+    if not same_train_pool(split, manifest.get("split_manifest", {}).get("splits", {})):
         raise ValueError("Annotation corrections split differs from the reviewed split")
     pairs = review_pairs(records, manifest.get("review_iou", 0.5),
                          manifest.get("additional_review_pairs", []))

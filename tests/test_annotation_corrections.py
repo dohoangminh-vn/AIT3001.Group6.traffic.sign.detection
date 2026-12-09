@@ -428,6 +428,217 @@ class AnnotationCorrectionTests(unittest.TestCase):
         self.assertEqual(self.prepared_manifest(Path(inherited.data.prepared_dir))["preparation"]["effective_csv_sha256"],
                          self.prepared_manifest(self.base)["preparation"]["effective_csv_sha256"])
 
+    def test_small_clean_gt_is_identical_for_raw_and_clean_trained_artifacts(self):
+        from test_analysis import config
+        from src.analysis import analysis_manifest_path, read_json, write_json
+        from src.small_evaluation import _clean_config, _digest, _validate
+        self.fill()
+        corrected = self.corrected()
+        split_path = self.folder / "fixed_split.json"
+        write_json(split_path, self.review["split_manifest"])
+        raw = self.folder / "raw_prepared"
+        prepare(self.root, raw, split_manifest=split_path)
+        raw_bytes = (raw / "split.json").read_bytes()
+        clean_preparation = self.prepared_manifest(corrected)["preparation"]
+        datasets, caches = [], []
+        for name, training in (("raw", raw), ("reviewed", corrected)):
+            source = self.folder / f"artifact_{name}"
+            _copy_split_context(training, source / "split")
+            (source / "best.pt").write_bytes(name.encode())
+            write_json(source / "run_manifest.json", {"run_id": name, "run_name": name})
+            saved = config()
+            saved.data.same_class_merge_iou = None if name == "raw" else .5
+            saved.data.annotation_corrections = None if name == "raw" else "/gone/decisions.csv"
+            OmegaConf.save(saved, source / "resolved_config.yaml", resolve=True)
+            cfg = config()
+            cfg.small_evaluation.ground_truth = "clean"
+            cfg.data.root = str(self.root)
+            cfg.data.prepared_dir = str(raw)  # Existing raw cache must remain intact.
+            cfg.data.same_class_merge_iou = .5
+            cfg.data.annotation_corrections = str(self.decisions)
+            cfg.data.split_manifest = str(split_path)
+            cfg.analysis.run_dir = str(self.folder / f"analysis_{name}")
+            cfg.analysis.checkpoint = f"wandb://e/p/run_{name}_model:v1"
+            artifact = SimpleNamespace(entity="e", project="p", name=f"run_{name}_model:v1",
+                                       download=MagicMock(return_value=str(source)))
+            wandb = MagicMock()
+            wandb.Api.return_value.artifact.return_value = artifact
+            with patch.dict("sys.modules", {"wandb": wandb}):
+                resolved, output, checkpoint, expected = resolve_analysis(cfg, "small_evaluation")
+            self.assertEqual(resolved.data.same_class_merge_iou, .5)
+            self.assertEqual(resolved.data.annotation_corrections, str(self.decisions))
+            _validate(resolved)
+            manifest_path = analysis_manifest_path(output, resolved)
+            checkpoint_hash = read_json(manifest_path)["checkpoint_sha256"]
+            clean = _clean_config(resolved, checkpoint_hash)
+            caches.append(clean.data.prepared_dir)
+            self.assertEqual(clean.data.prepared_dir, _clean_config(resolved, checkpoint_hash).data.prepared_dir)
+            prepared = prepare_analysis(clean, expected, ground_truth="clean")
+            self.assertTrue(prepared.is_file())
+            manifest = read_json(manifest_path)
+            self.assertEqual(manifest["ground_truth_source"], "clean")
+            self.assertTrue(manifest["train_membership_verified"])
+            self.assertEqual(manifest["training_annotation_preparation"], expected["preparation"])
+            self.assertEqual(manifest["evaluation_annotation_preparation"]["effective_csv_sha256"],
+                             clean_preparation["effective_csv_sha256"])
+            self.assertEqual(read_json(output / "split/split.json"), expected)
+            snapshot = output / "analysis_context/split"
+            self.assertEqual((snapshot / "effective_annotations.csv").read_bytes(),
+                             (corrected / "effective_annotations.csv").read_bytes())
+            dataset, _ = _load_validation_ground_truth(self.root, clean.data.prepared_dir)
+            datasets.append(_digest(dataset))
+            self.assertEqual(len(dataset["annotations"]), 2)
+            self.assertEqual(checkpoint.read_bytes(), name.encode())
+            if name == "raw":
+                # The explicit override is scoped to small evaluation only.
+                for section in ("evaluation", "tuning", "diagnostic"):
+                    cfg.analysis.run_dir = str(self.folder / f"normal_{section}")
+                    with patch.dict("sys.modules", {"wandb": wandb}):
+                        normal, _, _, _ = resolve_analysis(cfg, section)
+                    self.assertIsNone(normal.data.same_class_merge_iou)
+                    self.assertIsNone(normal.data.annotation_corrections)
+                cfg.small_evaluation.ground_truth = "artifact"
+                cfg.analysis.run_dir = str(self.folder / "normal_small")
+                with patch.dict("sys.modules", {"wandb": wandb}):
+                    normal, _, _, _ = resolve_analysis(cfg, "small_evaluation")
+                self.assertIsNone(normal.data.same_class_merge_iou)
+                self.assertIsNone(normal.data.annotation_corrections)
+        self.assertEqual(datasets[0], datasets[1])
+        self.assertNotEqual(caches[0], caches[1])
+        self.assertEqual((raw / "split.json").read_bytes(), raw_bytes)
+
+    def test_clean_override_keeps_source_train_and_review_guards(self):
+        from test_analysis import config
+        from src.analysis import write_json
+        self.fill()
+        cfg = config()
+        cfg.data.root = str(self.root)
+        cfg.data.prepared_dir = str(self.folder / "new_cache")
+        cfg.data.same_class_merge_iou = .5
+        cfg.data.annotation_corrections = str(self.decisions)
+        cfg.analysis.run_dir = str(self.folder / "analysis")
+        expected = self.prepared_manifest(self.base)
+        split_path = self.folder / "fixed.json"
+        write_json(split_path, expected)
+        cfg.data.split_manifest = str(split_path)
+        for problem in ("source", "train"):
+            wrong = copy.deepcopy(expected)
+            if problem == "source":
+                wrong["preparation"]["csv_sha256"] = "changed"
+            else:
+                wrong["splits"]["train"], wrong["splits"]["val"] = wrong["splits"]["val"], wrong["splits"]["train"]
+            with patch("src.data.prepare") as build:
+                with self.assertRaisesRegex(ValueError, "differs from the training run"):
+                    prepare_analysis(cfg, wrong, ground_truth="clean")
+                build.assert_not_called()
+        # Pending decisions still fail while preparing GT, before any inference.
+        rows = self.fill()
+        rows[0]["action"] = "pending"
+        self.write_decisions(rows)
+        with self.assertRaisesRegex(ValueError, "pending"):
+            prepare_analysis(cfg, expected, ground_truth="clean")
+        self.assertFalse(Path(cfg.data.prepared_dir).exists())
+
+    def test_overall_fasterrcnn_evaluation_applies_requested_review_to_raw_checkpoint(self):
+        from test_analysis import config
+        from src.analysis import analysis_manifest_path, read_json, write_json
+        from src.diagnostics import _load_dataset, _read_ground_truth
+        from src.evaluation import run_evaluation
+        self.fill()
+        split_path = self.folder / "fixed.json"
+        write_json(split_path, self.review["split_manifest"])
+        raw = self.folder / "raw_prepared"
+        prepare(self.root, raw, split_manifest=split_path)
+        raw_bytes = (raw / "split.json").read_bytes()
+        source = self.folder / "artifact_raw"
+        _copy_split_context(raw, source / "split")
+        (source / "best.pt").write_bytes(b"raw-trained weights")
+        write_json(source / "run_manifest.json", {"run_id": "raw", "run_name": "raw"})
+        saved = config()
+        saved.model = OmegaConf.load("configs/model/fasterrcnn.yaml")
+        OmegaConf.save(saved, source / "resolved_config.yaml", resolve=True)
+        cfg = config()
+        cfg.model = saved.model
+        cfg.evaluation.ground_truth = "clean"
+        cfg.evaluation.device = "cpu"
+        cfg.tracking.mode = "disabled"
+        cfg.data.root, cfg.data.prepared_dir = str(self.root), str(raw)
+        cfg.data.split_manifest = str(split_path)
+        cfg.data.same_class_merge_iou = .5
+        cfg.data.annotation_corrections = str(self.decisions)
+        cfg.analysis.run_dir = str(self.folder / "overall")
+        cfg.analysis.checkpoint = "wandb://e/p/run_raw_model:v1"
+        wandb = MagicMock()
+        wandb.Api.return_value.artifact.return_value = SimpleNamespace(
+            entity="e", project="p", name="run_raw_model:v1", download=lambda **_: str(source))
+
+        def perfect_predictions(model, data_yaml, *args):
+            images, labels, names = _load_dataset(data_yaml)
+            rows = []
+            for image in images:
+                gt = _read_ground_truth(labels / f"{image.stem}.txt", 64, 64)
+                rows.append({"image": image.name, "ground_truths": gt,
+                             "predictions": [{**box, "confidence": .99} for box in gt]})
+            self.assertEqual([box["class_id"] for box in rows[0]["ground_truths"]], [0, 3])
+            return rows, names
+
+        with patch.dict("sys.modules", {"wandb": wandb}), \
+             patch("src.inference.load_model") as load, \
+             patch("src.evaluation.collect_predictions", side_effect=perfect_predictions):
+            output = run_evaluation(cfg)
+        load.assert_called_once_with(source / "best.pt", "fasterrcnn")
+        metrics = read_json(output / "metrics.json")
+        self.assertEqual(metrics["ground_truth_source"], "clean")
+        self.assertEqual(metrics["operating"]["tp"], 2)
+        self.assertAlmostEqual(metrics["ap"]["map50_95"], 1.)
+        self.assertNotIn("annotation_corrections_sha256", metrics["training_annotation_preparation"])
+        self.assertIn("annotation_corrections_sha256", metrics["evaluation_annotation_preparation"])
+        self.assertTrue(metrics["train_membership_verified"])
+        manifest = read_json(Path(cfg.analysis.run_dir) / "evaluate_run_manifest.json")
+        self.assertEqual(manifest["ground_truth_source"], "clean")
+        self.assertEqual(read_json(Path(cfg.analysis.run_dir) / "split/split.json"), self.prepared_manifest(raw))
+        self.assertEqual((raw / "split.json").read_bytes(), raw_bytes)
+        self.assertEqual((source / "best.pt").read_bytes(), b"raw-trained weights")
+
+        cfg.evaluation.ground_truth = "artifact"
+        cfg.analysis.run_dir = str(self.folder / "artifact_policy")
+        with patch.dict("sys.modules", {"wandb": wandb}):
+            restored, _, _, _ = resolve_analysis(cfg)
+        self.assertIsNone(restored.data.annotation_corrections)
+        self.assertIsNone(restored.data.same_class_merge_iou)
+
+    def test_clean_gt_with_weights_only_retains_unknown_training_membership(self):
+        from test_analysis import config
+        from src.analysis import analysis_manifest_path, read_json, write_json
+        from src.small_evaluation import _clean_config
+        self.fill()
+        source = self.folder / "weights_only"
+        source.mkdir()
+        (source / "best.pt").write_bytes(b"weights")
+        split = self.folder / "fixed.json"
+        write_json(split, self.review["split_manifest"])
+        cfg = config()
+        cfg.small_evaluation.ground_truth = "clean"
+        cfg.data.root = str(self.root)
+        cfg.data.prepared_dir = str(self.folder / "cache")
+        cfg.data.split_manifest = str(split)
+        cfg.data.same_class_merge_iou = .5
+        cfg.data.annotation_corrections = str(self.decisions)
+        cfg.analysis.run_dir = str(self.folder / "analysis")
+        cfg.analysis.checkpoint = "wandb://e/p/run_old_model:v0"
+        wandb = MagicMock()
+        wandb.Api.return_value.artifact.return_value = SimpleNamespace(
+            entity="e", project="p", name="run_old_model:v0", download=lambda **_: str(source))
+        with patch.dict("sys.modules", {"wandb": wandb}), self.assertWarnsRegex(RuntimeWarning, "cannot be verified"):
+            resolved, output, _, expected = resolve_analysis(cfg, "small_evaluation")
+        self.assertIsNone(expected)
+        clean = _clean_config(resolved, "weights")
+        prepare_analysis(clean, expected, ground_truth="clean")
+        manifest = read_json(analysis_manifest_path(output, clean))
+        self.assertIsNone(manifest["training_annotation_preparation"])
+        self.assertFalse(manifest["train_membership_verified"])
+        self.assertIn("annotation_corrections_sha256", manifest["evaluation_annotation_preparation"])
+
     def test_exact_only_policy_and_empty_review_are_supported(self):
         baseline = self.folder / "exact"
         prepare(self.root, baseline)

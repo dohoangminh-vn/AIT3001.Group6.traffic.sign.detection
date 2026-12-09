@@ -128,11 +128,11 @@ class CleanDataTests(unittest.TestCase):
         (output / "run_manifest.json").write_text("{}", encoding="utf-8")
         cfg = OmegaConf.create({"seed": 42, "data": {
             "root": str(self.root), "prepared_dir": str(self.folder / "relocated"), "val_fraction": 0.2,
-            "same_class_merge_iou": 0.5, "split_manifest": "/old/mount/split.json",
+            "same_class_merge_iou": 0.5, "split_manifest": None,
         }, "analysis": {"run_dir": str(output)}})
         prepare_analysis(cfg, expected)
         self.assertEqual(self.manifest(Path(cfg.data.prepared_dir))["splits"], expected["splits"])
-        self.assertTrue((output / "split" / "effective_annotations.csv").is_file())
+        self.assertTrue((output / "analysis_context" / "split" / "effective_annotations.csv").is_file())
         altered = copy.deepcopy(expected)
         altered["preparation"]["effective_csv_sha256"] = "wrong"
         with self.assertRaisesRegex(ValueError, "cleaning policy"):

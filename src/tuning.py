@@ -1,8 +1,8 @@
-"""Validation-only inference threshold tuning for W&B YOLO runs."""
+"""Validation-only inference threshold tuning for W&B detection runs."""
 
 import math
 from src.analysis import analysis_manifest_path, analysis_stage, prepare_analysis, read_json, resolve_analysis, write_csv, write_json
-from src.evaluation import collect_predictions, operating_metrics
+from src.evaluation_common import collect_predictions, collect_predictions_multi_gpu, operating_metrics, _device_ids
 
 METRICS = {"map50_95", "map50", "f1", "precision", "recall"}
 
@@ -35,7 +35,22 @@ def _validate_config(cfg):
         raise ValueError("Invalid tuning.fixed_conf or tuning.fixed_nms_iou")
 
 
+def _collect(model, data_yaml, cfg, confidence, nms_iou):
+    if cfg.model.backend == "fasterrcnn" and len(_device_ids(cfg.tuning.device)) > 1:
+        return collect_predictions_multi_gpu(cfg.analysis.checkpoint_path, data_yaml, cfg, confidence,
+                                              nms_iou, cfg.tuning, cfg.tuning.max_detections)
+    return collect_predictions(model, data_yaml, cfg, confidence, nms_iou, cfg.tuning,
+                               cfg.tuning.max_detections)
+
+
 def _map(model, data_yaml, cfg, nms_iou, output, confidence=0.001):
+    if cfg.model.backend == "fasterrcnn":
+        from src.evaluation_common import (_load_validation_ground_truth, coco_predictions_from_records,
+                                           evaluate_coco_predictions)
+        records, _ = _collect(model, data_yaml, cfg, confidence, nms_iou)
+        dataset, _ = _load_validation_ground_truth(cfg.data.root, cfg.data.prepared_dir)
+        ap50, ap95 = evaluate_coco_predictions(dataset, coco_predictions_from_records(dataset, records, confidence))
+        return {"map50": ap50, "map50_95": ap95}
     result = model.val(
         data=str(data_yaml), imgsz=int(getattr(cfg.tuning, "imgsz", cfg.model.imgsz)), batch=int(cfg.tuning.batch_size),
         device=cfg.tuning.device, half=bool(cfg.tuning.amp) and str(cfg.tuning.device) != "cpu",
@@ -54,17 +69,20 @@ def run_tuning(cfg):
         run = _find_run(wandb.Api(), cfg.tracking.entity, cfg.tracking.project, str(cfg.tuning.run_name))
         cfg.analysis.checkpoint = f"wandb://{run.entity}/{run.project}/run_{run.id}_model:best"
     cfg, root, checkpoint, expected = resolve_analysis(cfg, "tuning")
-    if cfg.model.backend == "fasterrcnn":
-        from src.fasterrcnn_analysis import tune
-        return tune(cfg, root, checkpoint, expected)
     if cfg.analysis.thresholds_file:
         raise ValueError("Do not supply analysis.thresholds_file when selecting new thresholds")
     with analysis_stage(root, "tuning", cfg) as output:
         data_yaml = prepare_analysis(cfg, expected)
-        from ultralytics import YOLO, settings
-        settings.update({"wandb": False})
-        model = YOLO(str(checkpoint))
-        if "nms_iou" in cfg.tuning.thresholds and bool(getattr(model.model, "end2end", False)):
+        from src.inference import load_model
+        from omegaconf import OmegaConf
+        OmegaConf.update(cfg, "analysis.checkpoint_path", str(checkpoint), force_add=True)
+        multi_fasterrcnn = cfg.model.backend == "fasterrcnn" and len(_device_ids(cfg.tuning.device)) > 1
+        anchor_sizes = getattr(cfg.model, "anchor_sizes", None)
+        model = None if multi_fasterrcnn else (
+            load_model(checkpoint, cfg.model.backend, anchor_sizes=list(anchor_sizes))
+            if anchor_sizes is not None else load_model(checkpoint, cfg.model.backend)
+        )
+        if model is not None and "nms_iou" in cfg.tuning.thresholds and bool(getattr(model.model, "end2end", False)):
             raise ValueError("This checkpoint is end-to-end and does not use NMS IoU")
         best = {"conf": float(cfg.tuning.fixed_conf), "nms_iou": float(cfg.tuning.fixed_nms_iou)}
         reports = {}
@@ -82,10 +100,9 @@ def run_tuning(cfg):
                 else:
                     # Confidence filtering happens on CPU; NMS is run just once for a confidence sweep.
                     if cached is None or key == "nms_iou":
-                        cached = collect_predictions(model, data_yaml, cfg,
-                                                     min(map(float, section["values"])) if key == "conf" else conf,
-                                                     iou, cfg.tuning,
-                                                     getattr(cfg.tuning, "max_detections", cfg.evaluation.inference.max_detections))
+                        cached = _collect(model, data_yaml, cfg,
+                                          min(map(float, section["values"])) if key == "conf" else conf,
+                                          iou)
                     records, names = cached
                     # Threshold selection uses aggregate scores only; size-based
                     # recall belongs to evaluation, not the tuning report.
