@@ -21,8 +21,8 @@ class FasterRCNNPredictor:
     def __init__(self, checkpoint):
         import torch
         from src.fasterrcnn import _build_model
-        self.model = _build_model(weights_name=None)
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        self.model = _build_model(weights_name=None, anchor_sizes=state.get("anchor_sizes"))
         self.model.load_state_dict(state["model"])
         self.names = dict(enumerate(state.get("names", [str(index) for index in range(7)])))
         self.model.eval()

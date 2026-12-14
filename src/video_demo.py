@@ -53,6 +53,7 @@ class VideoOptions:
     line_width: int = 2
     skip_frames: int = 0
     backend: str = "pytorch"
+    detect_frames: int = 1
 
     def __post_init__(self):
         if not 0.01 <= self.confidence <= 0.99:
@@ -63,6 +64,8 @@ class VideoOptions:
             raise ValueError("Invalid device or line width")
         if type(self.skip_frames) is not int or not 0 <= self.skip_frames <= 29:
             raise ValueError("Skip frames must be an integer between 0 and 29")
+        if type(self.detect_frames) is not int or not 1 <= self.detect_frames <= 30:
+            raise ValueError("Detect frames must be an integer between 1 and 30")
         if self.backend not in ("pytorch", "openvino", "openvino_int8"):
             raise ValueError("Unsupported inference backend")
         if self.backend.startswith("openvino") and self.device != "cpu":
@@ -87,7 +90,7 @@ def make_preview(frame, fps=None):
     canvas[y:y + size[1], x:x + size[0]] = resized
     if fps is not None:
         cv2.rectangle(canvas, (16, 16), (234, 55), (23, 20, 16), -1)
-        cv2.putText(canvas, f"DETECTION  {fps:4.1f} FPS", (28, 42),
+        cv2.putText(canvas, f"VIDEO  {fps:4.1f} FPS", (28, 42),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (150, 245, 110), 1, cv2.LINE_AA)
     return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
@@ -109,96 +112,8 @@ def idle_preview():
     return encode_preview(np.full((540, 960, 3), (16, 20, 23), dtype=np.uint8))
 
 
-@dataclass
-class PreviewRefresh:
-    """Per-app-render bookkeeping; no image work when a timer sees an old frame."""
-
-    preview_seq: int = 0
-    last_stats_at: float = -math.inf
-    last_status: tuple | None = None
-
-    def changes(self, state, *, alive, cancelling, now):
-        image_changed = (state is not None and state["preview"] is not None
-                         and state["preview_seq"] != self.preview_seq)
-        if image_changed:
-            self.preview_seq = state["preview_seq"]
-        status = ((state["status"], alive, cancelling, state["preview"] is not None, state["error"])
-                  if state else ("idle",))
-        stats_changed = status != self.last_status or now - self.last_stats_at >= 0.25
-        if stats_changed:
-            self.last_stats_at = now
-            self.last_status = status
-        return image_changed, stats_changed
-
-
-class DetectionWorker:
-    """One inference in flight and one replaceable pending frame; playback never waits."""
-
-    def __init__(self, predict, options, result, inference_ms):
-        self.predict = predict
-        self.options = options
-        self.condition = threading.Condition()
-        self.pending = None
-        self.stopping = False
-        self.result = result
-        self.inference_ms = inference_ms
-        self.processed = 1  # The initial prediction completed before playback.
-        self.completions = deque()
-        self.error = None
-        self.thread = threading.Thread(target=self.run, daemon=True)
-
-    def start(self):
-        self.thread.start()
-
-    def submit(self, frame):
-        with self.condition:
-            if not self.stopping:
-                self.pending = frame.copy()
-                self.condition.notify()
-
-    def snapshot(self, now):
-        with self.condition:
-            if self.error is not None:
-                raise RuntimeError(str(self.error)) from self.error
-            while self.completions and self.completions[0] <= now - 1.0:
-                self.completions.popleft()
-            return self.result, self.processed, self.inference_ms, len(self.completions)
-
-    def close(self):
-        with self.condition:
-            self.stopping = True
-            self.pending = None
-            self.condition.notify_all()
-        self.thread.join()
-
-    def run(self):
-        try:
-            if self.options.backend.startswith("openvino"):
-                import torch
-                torch.set_num_threads(min(2, torch.get_num_threads()))
-            while True:
-                with self.condition:
-                    self.condition.wait_for(lambda: self.stopping or self.pending is not None)
-                    if self.stopping:
-                        return
-                    frame, self.pending = self.pending, None
-                result, inference_ms = self.predict(frame)
-                with self.condition:
-                    if self.stopping:
-                        return
-                    self.result = result
-                    self.inference_ms = inference_ms
-                    self.processed += 1
-                    self.completions.append(time.monotonic())
-                    self.condition.notify_all()
-        except Exception as error:
-            with self.condition:
-                self.error = error
-                self.condition.notify_all()
-
-
 class VideoJob:
-    """Independent playback and detection, with a single replaceable preview."""
+    """Render each frame with its own detection, or raw when manually skipped."""
 
     def __init__(self, model, source, directory, options):
         self.model = model
@@ -241,9 +156,9 @@ class VideoJob:
 
     def run(self):
         capture = None
-        detector = None
         started = None
         read = displayed = processed = 0
+        completions = deque()
         try:
             import cv2
 
@@ -269,15 +184,16 @@ class VideoJob:
             self.update(total_frames=total, source_fps=fps, duration=total / fps)
             last_frame_started = None
             options = self.options
-            stride = options.skip_frames + 1
+            cycle = options.detect_frames + options.skip_frames
             result = None
             inference_ms = 0.0
+            video_fps = 0.0
             while True:
                 if self.cancel.is_set():
                     raise Cancelled()
                 if started is not None:
-                    # Every source frame is decoded and published. Detection runs
-                    # independently; only decode/render cost can slow playback.
+                    # Read every video frame. If inference is slow, slow playback
+                    # rather than drawing another frame's boxes or auto-skipping.
                     deadline = last_frame_started + max(1 / fps, 1 / 30)
                     if self.cancel.wait(max(0.0, deadline - time.monotonic())):
                         raise Cancelled()
@@ -291,18 +207,13 @@ class VideoJob:
                 index = read
                 read += 1
                 frame_started = time.monotonic()
-                if options.classes:
-                    if detector is None:
-                        result, inference_ms = self.predict_frame(frame)
-                        if self.cancel.is_set():
-                            raise Cancelled()
-                        detector = DetectionWorker(self.predict_frame, options, result, inference_ms)
-                        detector.start()
-                    elif index % stride == 0:
-                        detector.submit(frame)
-                    result, processed, inference_ms, completions = detector.snapshot(time.monotonic())
-                    # Draw cached boxes on the CURRENT frame, never the detector's
-                    # older orig_img. A fresh empty result also clears old boxes.
+                if options.classes and index % cycle < options.detect_frames:
+                    result, inference_ms = self.predict_frame(frame)
+                    if self.cancel.is_set():
+                        raise Cancelled()
+                    processed += 1
+                    # This result belongs to this exact frame. Never carry it
+                    # forward: manually skipped frames remain unannotated.
                     annotated = result.plot(img=frame.copy(), labels=options.labels,
                                             conf=options.show_confidence,
                                             line_width=options.line_width)
@@ -311,31 +222,30 @@ class VideoJob:
                 if self.cancel.is_set():
                     raise Cancelled()
                 displayed += 1
+                # The overlay uses the previous published measurement. Measure
+                # ALL completed previews below, including JPEG encoding time.
+                preview = encode_preview(make_preview(annotated, video_fps))
                 now = time.monotonic()
                 # First inference also warms up the model. Anchor playback afterwards
                 # so startup latency does not skip the beginning of a short clip.
                 if started is None:
                     started = now
+                else:
+                    completions.append(now)
                 elapsed = now - started
-                detection_fps = completions / max(0.001, min(elapsed, 1.0)) if options.classes else 0.0
-                preview = encode_preview(make_preview(annotated, detection_fps))
+                while completions and completions[0] <= now - 1.0:
+                    completions.popleft()
+                video_fps = len(completions) / max(0.001, min(elapsed, 1.0))
                 self.update(read_frames=read, processed_frames=processed,
                             displayed_frames=displayed, skipped_detections=displayed - processed,
                             dropped_frames=0, position=index / fps,
-                            elapsed=elapsed, fps=detection_fps, inference_ms=inference_ms,
+                            elapsed=elapsed, fps=video_fps, inference_ms=inference_ms,
                             preview=preview, preview_seq=displayed)
                 last_frame_started = now if displayed == 1 else frame_started
             if displayed == 0:
                 raise ValueError("Video contains no readable frames.")
             if total and read < total - 1:
                 raise ValueError("Video decoding stopped before the expected end; re-encode the input.")
-            if self.cancel.is_set():
-                raise Cancelled()
-            if detector is not None:
-                detector.close()
-                # Surface background failures that arrived while the final frame rendered.
-                detector.snapshot(time.monotonic())
-                detector = None
             if self.cancel.is_set():
                 raise Cancelled()
             self.update(status="complete", read_frames=read, dropped_frames=0,
@@ -346,7 +256,5 @@ class VideoJob:
         except Exception as error:
             self.update(status="error", error=str(error))
         finally:
-            if detector is not None:
-                detector.close()
             if capture is not None:
                 capture.release()

@@ -263,8 +263,8 @@ The demo plays uploaded video with live, frame-by-frame detection in one large
 preview. It does not preprocess or encode a result video before playback, and it
 does not require FFmpeg or the training dataset. Download the model before
 presenting; after that, inference works offline. The skip setting affects detection
-only. Playback reads and publishes every frame independently of model inference;
-the latest completed bounding boxes are drawn on each current frame.
+only. Playback reads and publishes every frame. Boxes are drawn only on the exact
+frame that produced them; a frame without detection is shown without boxes.
 
 Install in an environment compatible with the pinned training dependencies
 (Python 3.11+ is required by the pinned OpenVINO runtime). Install a CUDA-enabled PyTorch build appropriate
@@ -356,20 +356,20 @@ does not skip the beginning of the video. Advanced controls include inference
 size, runtime backend, labels/confidence, box width and class filtering. With
 PyTorch, Auto chooses CUDA when available, otherwise CPU; CUDA is hidden when
 unavailable. OpenVINO exposes CPU only. Selecting no
-classes displays the original frames with detection FPS equal to zero.
+classes displays the original frames without detection; video FPS is still measured.
 Confidence text is shown alongside labels when labels are enabled.
 
-The sidebar's **Bỏ qua giữa hai lần nhận diện (frame)** slider ranges from 0 to 29
-(default 0). A value of 0 offers every frame to the detector; 2 offers frames
-0, 3, 6, ...; 4 offers frames 0, 5, 10, ... . **Every video frame is still decoded
-and published**, including frames without detection. Until another prediction is
-ready, the most recent boxes are drawn on the current frame. Boxes are held in
-place, without tracking; a new empty prediction clears them.
-
-Detection runs on a separate thread. If it is busy, a single pending eligible
-frame is replaced by the newest eligible frame, so work cannot build up or stall
-playback. Actual detection frequency may therefore be lower on a slow machine.
-Stop the video, change the skip setting and replay to apply it.
+The sidebar's **Bật skip detection** switch is off by default: every frame is
+detected. When enabled, choose the number of consecutive detection frames (1–30)
+and consecutive skipped detection frames (1–29). The preset is **detect 3 / skip 3**:
+detect frames 0, 1, 2; show frames 3, 4, 5 without detection; then repeat from 6.
+Both counts are independent, and partial cycles at the end of a video are kept.
+**Every video frame is still decoded and published**. Skipped frames show the raw
+image, with no boxes, labels or confidence scores. Detection and annotation finish
+on the same frame before it is published; previous results are never reused.
+No extra detection is automatically skipped, even when the model is slow.
+Playback can slow down to wait for matching predictions. Stop the video, change
+the skip setting and replay to apply it.
 
 The app locks settings and uploads during playback. **Dừng** requests cancellation;
 it takes effect after the current frame's inference or interrupts a playback wait.
@@ -378,15 +378,15 @@ restart. A new upload automatically starts a new run; ordinary UI reruns never
 restart an existing upload. Closing the browser is not a cancellation request:
 use **Dừng** first and wait for confirmation before closing it.
 
-The UI checks for new previews at most 30 times per second and replaces the image
-only when its sequence changes. The worker encodes each new 960x540 RGB preview
-once as JPEG at quality 100; Streamlit receives those existing bytes without
-encoding the same NumPy image again on every UI tick. The idle image is cached.
-Single-element placeholders outside the polling fragment retain the picture
-between updates without accumulating image elements. Statistics and progress
-refresh at most four times per second during steady playback; first-frame,
-cancellation, error and completion transitions refresh them immediately. A full
-app rerun reseeds the placeholders from the current job's snapshot.
+The UI checks for new previews at most 30 times per second. A local canvas
+component retains the last decoded frame while loading its replacement. JPEG
+bytes travel inline, without a separate media HTTP request for every frame.
+The player decodes only one frame at a time and retains one pending frame;
+duplicate sequences and late frames from previous uploads cannot repaint it.
+The canvas has a fixed 16:9 layout and a stable component identity across reruns.
+Video and statistics use separate fragments that own their elements. Statistics
+and progress refresh four times per second, independently of video refreshes.
+The idle image is cached; stopping and completion retain the last video frame.
 
 The project config disables Streamlit's `runner.postScriptGC`. Streamlit 1.58
 otherwise forces a full generation-2 garbage collection after every production
@@ -400,12 +400,13 @@ pass `--runner.postScriptGC false` before the script's `--` argument separator.
 The playback worker retains only the latest annotated preview. Source FPS paces
 playback, capped at 30 frame publications per second. Every source frame is read;
 source videos above 30 FPS or slow decoding/rendering can still play more slowly.
-Detection latency does not block playback after the initial warmup. Detection
-keeps only one in-flight prediction and one replaceable pending frame. Stop and
-completion wait for an in-flight call to finish before the model can be reused.
+Detection latency can slow playback: this keeps boxes aligned with their source
+frame. Stop waits for an in-flight call to finish before the model can be reused.
 
-Detection FPS counts completed background predictions in a rolling one-second
-window; the initial warmup is excluded. The UI distinguishes displayed frames,
+Video FPS counts every completed preview in a rolling one-second window,
+including frames that skip detection, decoding, annotation and JPEG encoding.
+The initial warmup is excluded; browser-side painting is not measured. The
+overlay shows the previous published measurement. The UI distinguishes displayed frames,
 completed detections and frames without detection. Inference milliseconds cover
 the prediction call, excluding annotation and preview rendering.
 

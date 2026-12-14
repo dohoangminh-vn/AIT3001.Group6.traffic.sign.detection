@@ -67,9 +67,12 @@ class VideoDemoUITests(unittest.TestCase):
             self.assertEqual(app.selectbox(key="inference_device").options, ["Auto", "CPU"])
             self.assertTrue(self.button(app, "Chạy lại từ đầu").disabled)
             self.assertEqual(app.multiselect[0].value, [0, 1])
-            self.assertEqual(app.slider(key="skip_frames").value, 0)
+            self.assertEqual(app.slider(key="skip_block_frames").value, 3)
+            self.assertEqual(app.slider(key="detect_block_frames").value, 3)
+            self.assertFalse(app.checkbox(key="skip_detection_enabled").value)
+            self.assertTrue(app.slider(key="skip_block_frames").disabled)
             self.assertEqual(app.selectbox(key="inference_size").value, 1280)
-            self.assertEqual(len(app.get("imgs")), 1)
+            self.assertEqual(len(app.get("component_instance")), 1)
             self.assertEqual(len(app.get("video")), 0)
             self.assertEqual(len(app.metric), 4)
             app.slider[0].set_value(0.5).run()
@@ -187,10 +190,11 @@ class VideoDemoUITests(unittest.TestCase):
             job.start.assert_called_once()
             self.assertEqual(factory.call_args.args[3].classes, (0, 1))
             self.assertEqual(factory.call_args.args[3].skip_frames, 0)
+            self.assertEqual(factory.call_args.args[3].detect_frames, 1)
             self.assertEqual(factory.call_args.args[1].read_bytes(), b"fake-video")
             self.assertTrue(app.file_uploader[0].disabled)
             self.assertTrue(all(widget.disabled for widget in app.slider))
-            self.assertTrue(app.slider(key="skip_frames").disabled)
+            self.assertTrue(app.slider(key="skip_block_frames").disabled)
             self.assertTrue(app.multiselect[0].disabled)
             self.assertTrue(self.button(app, "Chạy lại từ đầu").disabled)
             self.assertFalse(self.button(app, "Dừng").disabled)
@@ -211,7 +215,8 @@ class VideoDemoUITests(unittest.TestCase):
             self.assertEqual(len(app.success), 1)
             self.assertFalse(self.button(app, "Chạy lại từ đầu").disabled)
             app.slider[0].set_value(0.5).run()
-            app.slider(key="skip_frames").set_value(4).run()
+            app.checkbox(key="skip_detection_enabled").check().run()
+            app.slider(key="skip_block_frames").set_value(4).run()
             factory.assert_called_once()
             self.button(app, "Chạy lại từ đầu").click().run()
             self.assert_clean(app)
@@ -219,16 +224,41 @@ class VideoDemoUITests(unittest.TestCase):
             self.assertEqual(factory.call_args.args[3].confidence, 0.5)
             self.assertEqual(factory.call_args.args[3].skip_frames, 4)
             self.assertEqual(len(app.get("video")), 0)
-            self.assertEqual(len(app.get("imgs")), 1)
+            self.assertEqual(len(app.get("component_instance")), 1)
 
     def test_skip_selection_is_applied_to_first_upload(self):
         with self.app() as (app, _), patch("src.video_demo.VideoJob", return_value=self.job()) as factory:
             app.run()
-            app.slider(key="skip_frames").set_value(2).run()
+            app.checkbox(key="skip_detection_enabled").check().run()
+            app.slider(key="detect_block_frames").set_value(2).run()
+            app.slider(key="skip_block_frames").set_value(2).run()
             app.file_uploader[0].set_value(("clip.mp4", b"fake-video", "video/mp4")).run()
             self.assert_clean(app)
             factory.assert_called_once()
             self.assertEqual(factory.call_args.args[3].skip_frames, 2)
+            self.assertEqual(factory.call_args.args[3].detect_frames, 2)
+
+    def test_skip_enabled_uses_three_detect_three_skip_preset(self):
+        with self.app() as (app, _), patch("src.video_demo.VideoJob", return_value=self.job()) as factory:
+            app.run()
+            app.checkbox(key="skip_detection_enabled").check().run()
+            app.file_uploader[0].set_value(("clip.mp4", b"video", "video/mp4")).run()
+            self.assert_clean(app)
+            self.assertEqual(factory.call_args.args[3].detect_frames, 3)
+            self.assertEqual(factory.call_args.args[3].skip_frames, 3)
+            self.assertTrue(app.slider(key="detect_block_frames").disabled)
+            self.assertTrue(app.slider(key="skip_block_frames").disabled)
+
+    def test_turning_skip_off_ignores_the_previously_selected_interval(self):
+        with self.app() as (app, _), patch("src.video_demo.VideoJob", return_value=self.job()) as factory:
+            app.run()
+            app.checkbox(key="skip_detection_enabled").check().run()
+            app.slider(key="skip_block_frames").set_value(4).run()
+            app.checkbox(key="skip_detection_enabled").uncheck().run()
+            self.assertTrue(app.slider(key="skip_block_frames").disabled)
+            app.file_uploader[0].set_value(("clip.mp4", b"video", "video/mp4")).run()
+            self.assert_clean(app)
+            self.assertEqual(factory.call_args.args[3].skip_frames, 0)
 
     def test_new_upload_starts_new_job_and_clearing_upload_resets_stage(self):
         with self.app() as (app, _), patch("src.video_demo.VideoJob", return_value=self.job("complete")) as factory:
@@ -269,7 +299,8 @@ class VideoDemoUITests(unittest.TestCase):
 
     def test_finished_worker_triggers_full_refresh_and_unlocks_settings(self):
         job = self.job("complete")
-        job.thread.is_alive.side_effect = [True, False, False, False]
+        states = iter([True, False])
+        job.thread.is_alive.side_effect = lambda: next(states, False)
         with self.app() as (app, loader):
             app.session_state["video_job"] = job
             checkpoint = Path(sys.argv[-1]).resolve()

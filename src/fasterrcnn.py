@@ -102,12 +102,20 @@ def _collate(batch):
     return tuple(zip(*batch))
 
 
-def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None):
+def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None, anchor_sizes=None):
     from torchvision.models.detection import (
         FasterRCNN_ResNet50_FPN_V2_Weights,
         fasterrcnn_resnet50_fpn_v2,
     )
     from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
+
+    if anchor_sizes is not None:
+        anchor_sizes = tuple(float(value) for value in anchor_sizes)
+        if len(anchor_sizes) != 5 or any(
+            not math.isfinite(value) or value <= 0 or not value.is_integer()
+            for value in anchor_sizes
+        ):
+            raise ValueError("model.anchor_sizes must contain five positive integers, one per FPN level")
 
     try:
         weights = (getattr(FasterRCNN_ResNet50_FPN_V2_Weights, str(weights_name))
@@ -124,6 +132,12 @@ def _build_model(size=640, weights_name="COCO_V1", inference_cfg=None):
         box_nms_thresh=float(inference_cfg.get("nms_iou", 0.7)),
         box_detections_per_img=int(inference_cfg.get("max_detections", 300)),
     )
+    if anchor_sizes is not None:
+        from torchvision.models.detection.anchor_utils import AnchorGenerator
+        model.rpn.anchor_generator = AnchorGenerator(
+            sizes=tuple((int(value),) for value in anchor_sizes),
+            aspect_ratios=model.rpn.anchor_generator.aspect_ratios,
+        )
     in_features = model.roi_heads.box_predictor.cls_score.in_features
     model.roi_heads.box_predictor = FastRCNNPredictor(in_features, num_classes=8)
     return model
@@ -224,10 +238,13 @@ def train(cfg):
         torch.cuda.manual_seed_all(int(cfg.seed))
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
+    anchor_sizes = cfg.model.get("anchor_sizes")
     model = _build_model(
         int(cfg.model.imgsz), cfg.model.weights,
         dict(cfg.training_validation),
+        anchor_sizes=anchor_sizes,
     ).to(device)
+    anchor_sizes = [int(value) for value in anchor_sizes] if anchor_sizes is not None else None
     optimizer_cfg = cfg.model.optimizer
     if str(optimizer_cfg.name).lower() != "adamw":
         raise ValueError("The Faster R-CNN baseline currently supports optimizer.name=AdamW only")
@@ -339,12 +356,13 @@ def train(cfg):
             if improved:
                 best_ap, best_epoch, stale_epochs = ap50_95, epoch + 1, 0
                 torch.save({"model": model.state_dict(), "names": names, "epoch": epoch + 1,
-                            "best_ap50_95": best_ap}, weights_dir / "best.pt")
+                            "best_ap50_95": best_ap, "anchor_sizes": anchor_sizes}, weights_dir / "best.pt")
             else:
                 stale_epochs += 1
             torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                         "scheduler": scheduler.state_dict(), "scaler": scaler.state_dict(),
-                        "epoch": epoch + 1, "best_ap50_95": best_ap}, weights_dir / "last.pt")
+                        "epoch": epoch + 1, "best_ap50_95": best_ap,
+                        "anchor_sizes": anchor_sizes}, weights_dir / "last.pt")
             print(f"Epoch {epoch + 1}/{cfg.model.epochs}: loss={mean_loss:.4f}, "
                   f"AP50={ap50:.4f}, AP50:95={ap50_95:.4f}")
 

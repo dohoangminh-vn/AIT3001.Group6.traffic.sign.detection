@@ -1,13 +1,13 @@
 """Run with: streamlit run demo.py -- --checkpoint outputs/demo/model/best.pt"""
 
 import argparse
-import time
 from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
 
-from src.video_demo import PreviewRefresh, VideoJob, VideoOptions, idle_preview, resolve_device
+from src.video_demo import VideoJob, VideoOptions, resolve_device
+from src.demo_preview import render_preview
 from src.demo_model import find_int8_bundle, inspect_int8_bundle, load_demo_model
 
 
@@ -26,8 +26,10 @@ h1 { font-size: clamp(1.65rem, 3vw, 2.3rem) !important; letter-spacing: -0.04em;
 [data-testid="stMetricValue"] { font-size: 1.65rem; }
 .st-key-live-stage { border-radius: 14px; overflow: hidden; background: #101417;
     border: 1px solid #263640; box-shadow: 0 8px 28px #10203012; }
-.st-key-live-stage [data-testid="stImage"] { margin: 0; }
-.st-key-live-stage img { display: block; width: 100%; height: auto; }
+.st-key-live-stage iframe { display: block; width: 100%; aspect-ratio: 16 / 9; height: auto !important; border: 0; }
+.st-key-live-status { min-height: 70px; }
+[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; }
+[data-testid="stMetricLabel"] { min-height: 1.5rem; }
 button[kind="primary"] { background: #087f8c; border-color: #087f8c; }
 @media (max-width: 640px) {
     .stMainBlockContainer { padding: 3.75rem 1rem 1rem; }
@@ -51,34 +53,21 @@ def start_job(model, upload, options):
 
 
 class LiveDisplay:
-    """Update persistent placeholders; timers do not redraw unchanged images."""
+    """Render status inside its own slower fragment, separate from the video."""
 
-    def __init__(self, image, metrics, progress, caption, message):
-        self.image = image
+    def __init__(self, metrics, progress, caption, message):
         self.metrics = metrics
         self.progress = progress
         self.caption = caption
         self.message = message
-        self.refresh = PreviewRefresh()
-
-    def seed(self, state):
-        """Every full rerun rebuilds placeholders from this job's latest snapshot."""
-        preview = state["preview"] if state else None
-        self.image.image(preview if preview is not None else idle_preview(),
-                         width="stretch", output_format="JPEG")
-        self.refresh.preview_seq = state["preview_seq"] if preview is not None else 0
 
     def render(self, state, *, alive, cancelling, start_error=None):
-        image_changed, stats_changed = self.refresh.changes(
-            state, alive=alive, cancelling=cancelling, now=time.monotonic())
-        if image_changed:
-            self.image.image(state["preview"], width="stretch", output_format="JPEG")
-        if not stats_changed:
-            return
-        self.metrics[0].metric("FPS detection", f"{state['fps']:.1f}" if state else "—")
+        self.metrics[0].metric("FPS video", f"{state['fps']:.1f}" if state else "—")
         self.metrics[1].metric("FPS nguồn", f"{state['source_fps']:.1f}" if state else "—")
         self.metrics[2].metric("Suy luận / frame", f"{state['inference_ms']:.0f} ms" if state else "—")
-        self.metrics[3].metric("Frame không detection", str(state["skipped_detections"]) if state else "—")
+        displayed = state.get("displayed_frames", state.get("read_frames", 0)) if state else 0
+        skipped = state.get("skipped_detections", max(0, displayed - state["processed_frames"])) if state else 0
+        self.metrics[3].metric("Frame không detection", str(skipped) if state else "—")
         if state is None:
             self.progress.empty()
             self.caption.empty()
@@ -89,7 +78,7 @@ class LiveDisplay:
         progress = min(state["position"] / duration, 1.0) if duration else 0.0
         self.progress.progress(progress, text=f"{state['position']:.1f} / {duration:.1f} giây"
                                if duration else f"{state['position']:.1f} giây · Chưa rõ thời lượng")
-        self.caption.caption(f"Đã phát: {state['displayed_frames']} frame · "
+        self.caption.caption(f"Đã phát: {displayed} frame · "
                              f"Đã detection: {state['processed_frames']} frame · "
                              f"Thời gian chạy: {state['elapsed']:.1f} giây")
         if cancelling and alive:
@@ -136,12 +125,19 @@ def main():
         upload = st.file_uploader("Video MP4 · tối đa 200 MB", type=["mp4"], disabled=busy,
                                   key="video_upload")
         confidence = st.slider("Ngưỡng tin cậy", 0.01, 0.99, 0.25, 0.01, disabled=busy)
-        skip_frames = st.slider("Bỏ qua giữa hai lần nhận diện (frame)", 0, 29, 0, 1,
-                                disabled=busy, key="skip_frames",
-                                help="0: gửi mọi frame cho detector. 2: gửi frame 0, 3, 6… cho detector. "
-                                     "Video vẫn hiển thị mọi frame và giữ box gần nhất. "
-                                     "Khi detector bận, chỉ giữ frame chờ mới nhất để không chặn video.")
-        st.caption(f"Detection mỗi {skip_frames + 1} frame · Video vẫn phát mọi frame.")
+        skip_enabled = st.checkbox("Bật skip detection", value=False, disabled=busy,
+                                   key="skip_detection_enabled")
+        configured_detect = st.slider("Số frame detect liên tiếp", 1, 30, 3, 1,
+                                     disabled=busy or not skip_enabled, key="detect_block_frames")
+        configured_skip = st.slider("Số frame bỏ detection liên tiếp", 1, 29, 3, 1,
+                                   disabled=busy or not skip_enabled, key="skip_block_frames",
+                                   help="Ví dụ detect 3 / skip 3: nhận diện frame 0, 1, 2; "
+                                        "frame 3, 4, 5 vẫn phát nhưng không có box. Sau đó lặp lại.")
+        detect_frames = configured_detect if skip_enabled else 1
+        skip_frames = configured_skip if skip_enabled else 0
+        st.caption("Không skip · Detection mọi frame." if skip_frames == 0 else
+                   f"Detect {detect_frames} frame → Skip {skip_frames} frame → Lặp lại. "
+                   "Frame skip không hiện box.")
         with st.expander("Cài đặt nâng cao"):
             backend = st.selectbox("Backend", list(BACKEND_LABELS), key="inference_backend",
                                    index=list(BACKEND_LABELS).index(args.backend), disabled=busy,
@@ -191,13 +187,14 @@ def main():
             selected = st.multiselect("Các lớp cần nhận diện", list(names), default=list(names),
                                       format_func=lambda value: f"{value}: {names[value]}", disabled=busy)
             if not selected:
-                st.caption("Chưa chọn lớp nào: chỉ hiển thị video gốc, FPS detection bằng 0.")
+                st.caption("Chưa chọn lớp nào: chỉ hiển thị video gốc, không chạy detection.")
         replay = st.button("Chạy lại từ đầu", type="primary", disabled=busy or upload is None,
                            width="stretch")
         st.divider()
         st.caption(f"{BACKEND_LABELS[backend]} · "
                    f"{'CUDA' if device == '0' else 'CPU'} · {imgsz} px")
-        st.caption("FPS detection là tốc độ nhận diện thực tế, không phải FPS gốc. Video không có âm thanh.")
+        st.caption("FPS video đếm mọi frame preview đã xử lý, kể cả frame skip detection. "
+                   "FPS nguồn là thông số của file. Video không có âm thanh.")
 
     # UploadedFile.file_id stays stable across reruns and changes on a new upload,
     # including a second upload of the same file. Avoid hashing/copying 200 MB per tick.
@@ -212,7 +209,7 @@ def main():
             options = VideoOptions(confidence=confidence, imgsz=imgsz, device=device,
                                    classes=tuple(selected), labels=labels,
                                    show_confidence=show_confidence, line_width=line_width,
-                                   skip_frames=skip_frames, backend=backend)
+                                   skip_frames=skip_frames, detect_frames=detect_frames, backend=backend)
             st.session_state.video_job = start_job(model, upload, options)
             st.rerun()
         except Exception as error:
@@ -234,24 +231,32 @@ def main():
             job.stop()
             st.rerun()
 
-    # Single-element placeholders live outside the fragment: a no-op tick keeps
-    # the image on screen, and replacing a frame never accumulates UI elements.
-    metrics = [column.empty() for column in st.columns(4)]
-    with st.container(key="live-stage"):
-        image = st.empty()
-    display = LiveDisplay(image, metrics, st.empty(), st.empty(), st.empty())
-    display.seed(job.snapshot() if job is not None else None)
-
+    # Both fragments own their elements. No timer writes into external
+    # placeholders, and the video iframe keeps its canvas across reruns.
     @st.fragment(run_every=1 / 30 if busy else None)
-    def monitor():
+    def video_frame():
         state = job.snapshot() if job is not None else None
         alive = job is not None and job.thread.is_alive()
-        display.render(state, alive=alive, cancelling=job is not None and job.cancel.is_set(),
-                       start_error=st.session_state.get("start_error"))
+        stream_id = str(getattr(job, "directory", id(job))) if job else "idle"
+        with st.container(key="live-stage"):
+            render_preview(state, stream_id)
         if busy and not alive:
             st.rerun()
 
-    monitor()
+    @st.fragment(run_every=0.25 if busy else None)
+    def video_stats():
+        state = job.snapshot() if job is not None else None
+        alive = job is not None and job.thread.is_alive()
+        metrics = [column.empty() for column in st.columns(4)]
+        progress, caption = st.empty(), st.empty()
+        with st.container(key="live-status"):
+            message = st.empty()
+        display = LiveDisplay(metrics, progress, caption, message)
+        display.render(state, alive=alive, cancelling=job is not None and job.cancel.is_set(),
+                       start_error=st.session_state.get("start_error"))
+
+    video_frame()
+    video_stats()
 
 
 if __name__ == "__main__":

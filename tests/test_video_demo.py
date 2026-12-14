@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import cv2
 import numpy as np
 
-from src.video_demo import (DetectionWorker, VideoJob, VideoOptions, download_model,
+from src.video_demo import (VideoJob, VideoOptions, download_model,
                             encode_preview, idle_preview, make_preview, resolve_device)
 
 
@@ -56,57 +56,6 @@ class FakeCapture:
         self.released = True
 
 
-class SimulatedDetector:
-    """Deterministic asynchronous inference for playback-clock tests."""
-
-    def __init__(self, predict, options, result, inference_ms, clock):
-        self.predict, self.clock = predict, clock
-        self.result, self.ms, self.processed = result, inference_ms, 1
-        self.inflight = self.pending = None
-        self.completions = []
-        self.error = None
-
-    def start(self):
-        pass
-
-    def begin(self, frame, at):
-        now = self.clock.now
-        try:
-            self.clock.now = at
-            result, ms = self.predict(frame)
-            self.inflight = (result, ms, at + ms / 1000)
-        except Exception as error:
-            self.error = error
-        finally:
-            self.clock.now = now
-
-    def advance(self, now):
-        while self.inflight is not None and self.inflight[2] <= now + 1e-9:
-            self.result, self.ms, completed = self.inflight
-            self.processed += 1
-            self.completions.append(completed)
-            self.inflight = None
-            if self.pending is not None:
-                frame, self.pending = self.pending, None
-                self.begin(frame, completed)
-
-    def submit(self, frame):
-        self.advance(self.clock.now)
-        if self.inflight is None:
-            self.begin(frame.copy(), self.clock.now)
-        else:
-            self.pending = frame.copy()
-
-    def snapshot(self, now):
-        self.advance(now)
-        if self.error:
-            raise self.error
-        return self.result, self.processed, self.ms, sum(t > now - 1 for t in self.completions)
-
-    def close(self):
-        self.inflight = self.pending = None
-
-
 class VideoDemoTests(unittest.TestCase):
     def test_device_selection_and_options(self):
         self.assertEqual(resolve_device("Auto", False), "cpu")
@@ -117,6 +66,8 @@ class VideoDemoTests(unittest.TestCase):
         for options in ({"imgsz": 100}, {"confidence": 1.1}, {"device": "cuda:9"}, {"line_width": 0},
                         {"skip_frames": -1}, {"skip_frames": 30}, {"skip_frames": 1.5},
                         {"skip_frames": True}, {"backend": "invalid"},
+                        {"detect_frames": 0}, {"detect_frames": 31},
+                        {"detect_frames": True}, {"detect_frames": 1.5},
                         {"backend": "openvino", "device": "0"}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 VideoOptions(**options)
@@ -171,7 +122,6 @@ class VideoDemoTests(unittest.TestCase):
         if configure:
             configure(job, capture, model, clock)
         with patch("cv2.VideoCapture", return_value=capture), \
-             patch("src.video_demo.DetectionWorker", side_effect=lambda *args: SimulatedDetector(*args, clock)), \
              patch("src.video_demo.make_preview", side_effect=preview), \
              patch("src.video_demo.time.monotonic", side_effect=clock.monotonic), \
              patch.object(job.cancel, "wait", side_effect=wait):
@@ -195,16 +145,17 @@ class VideoDemoTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(temporary).iterdir()), ["settings.json"])
             self.assertFalse(model.predict.call_args.kwargs["save"])
 
-    def test_slow_inference_keeps_every_video_frame_and_reduces_detection_rate(self):
+    def test_no_skip_detects_every_frame_even_when_model_is_slow(self):
         with tempfile.TemporaryDirectory() as temporary:
             job, _, _, indices, _ = self.run_job(temporary, inference=0.12)
             state = job.snapshot()
             self.assertEqual(state["status"], "complete", state["error"])
             self.assertEqual(state["dropped_frames"], 0)
-            self.assertLess(state["processed_frames"], 60)
+            self.assertEqual(state["processed_frames"], 60)
+            self.assertEqual(indices, list(range(60)))
             self.assertEqual(state["displayed_frames"], 60)
             self.assertEqual(job.published_indices, list(range(60)))
-            self.assertAlmostEqual(state["elapsed"], 2, places=2)
+            self.assertGreater(state["elapsed"], 7)
             self.assertAlmostEqual(state["fps"], 1 / 0.12, delta=1)
             self.assertEqual(state["read_frames"], 60)
             self.assertEqual(state["position"], 2.0)
@@ -228,8 +179,7 @@ class VideoDemoTests(unittest.TestCase):
                         temporary, count=11, inference=inference, options=options)
                     state = job.snapshot()
                     self.assertEqual(state["status"], "complete", state["error"])
-                    if inference < 1 / 30:
-                        self.assertEqual(indices, list(range(0, 11, skip + 1)))
+                    self.assertEqual(indices, list(range(0, 11, skip + 1)))
                     self.assertTrue(all(index % (skip + 1) == 0 for index in indices))
                     self.assertEqual(job.published_indices, list(range(11)))
                     self.assertEqual(state["displayed_frames"], 11)
@@ -240,6 +190,36 @@ class VideoDemoTests(unittest.TestCase):
                     self.assertAlmostEqual(state["position"], 11 / 30)
                     self.assertTrue(capture.released)
                     settings = json.loads((Path(temporary) / "settings.json").read_text())
+                    self.assertEqual(settings["skip_frames"], skip)
+
+    def test_detect_and_skip_blocks_preserve_matching_frames_and_partial_cycles(self):
+        for detect, skip, count in ((3, 3, 14), (2, 4, 11), (1, 3, 10), (3, 0, 8)):
+            for inference in (0.005, 0.12):
+                drawn = []
+                def configure(job, capture, model, clock):
+                    original = model.predict.side_effect
+                    def predict(**kwargs):
+                        index = int(kwargs["source"][0, 0, 0])
+                        result = original(**kwargs)
+                        def plot(img, **settings):
+                            self.assertEqual(int(img[0, 0, 0]), index)
+                            drawn.append(index)
+                            return img.copy()
+                        result[0].plot = plot
+                        return result
+                    model.predict.side_effect = predict
+                with self.subTest(detect=detect, skip=skip, inference=inference), tempfile.TemporaryDirectory() as directory:
+                    job, _, _, indices, _ = self.run_job(directory, count=count, inference=inference,
+                        configure=configure, options=VideoOptions(classes=(0,), detect_frames=detect, skip_frames=skip))
+                    expected = [i for i in range(count) if i % (detect + skip) < detect]
+                    self.assertEqual(indices, expected)
+                    self.assertEqual(drawn, expected)
+                    self.assertEqual(job.published_indices, list(range(count)))
+                    self.assertEqual(job.snapshot()["processed_frames"], len(expected))
+                    self.assertEqual(job.snapshot()["skipped_detections"], count - len(expected))
+                    self.assertEqual(job.snapshot()["status"], "complete")
+                    settings = json.loads((Path(directory) / "settings.json").read_text())
+                    self.assertEqual(settings["detect_frames"], detect)
                     self.assertEqual(settings["skip_frames"], skip)
 
     def test_startup_latency_does_not_skip_start_of_video(self):
@@ -266,9 +246,36 @@ class VideoDemoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             job, _, model, _, _ = self.run_job(temporary, count=3, options=VideoOptions(classes=()))
             self.assertEqual(job.snapshot()["status"], "complete")
-            self.assertEqual(job.snapshot()["fps"], 0)
+            self.assertAlmostEqual(job.snapshot()["fps"], 30, delta=1)
             self.assertEqual(job.snapshot()["inference_ms"], 0)
             model.predict.assert_not_called()
+
+    def test_video_fps_counts_skipped_frames_and_increases_with_skip(self):
+        measured = []
+        for skip in (0, 4):
+            with tempfile.TemporaryDirectory() as temporary:
+                job, _, model, _, _ = self.run_job(temporary, count=60, inference=0.12,
+                    options=VideoOptions(classes=(0,), skip_frames=skip))
+                state = job.snapshot()
+                self.assertEqual(state["displayed_frames"], 60)
+                self.assertEqual(state["status"], "complete")
+                measured.append(state["fps"])
+                self.assertEqual(model.predict.call_count, len(range(0, 60, skip + 1)))
+        self.assertGreater(measured[1], measured[0] * 1.5)
+
+    def test_video_fps_includes_jpeg_encoding_time(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            # Emulate slow preview encoding without spending real wall time.
+            clocks = []
+            def remember(job, capture, model, clock):
+                clocks.append(clock)
+            def encode(preview):
+                clocks[0].advance(0.1)
+                return b"jpeg"
+            with patch("src.video_demo.encode_preview", side_effect=encode):
+                job, _, _, _, _ = self.run_job(temporary, count=30, configure=remember,
+                                              options=VideoOptions(classes=()))
+            self.assertAlmostEqual(job.snapshot()["fps"], 10, delta=1)
 
     def test_openvino_worker_uses_explicit_fp32_cpu_and_keeps_manual_skip(self):
         torch = SimpleNamespace(get_num_threads=lambda: 8, set_num_threads=MagicMock())
@@ -405,7 +412,7 @@ class VideoDemoTests(unittest.TestCase):
     def test_idle_preview_bytes_are_cached(self):
         self.assertIs(idle_preview(), idle_preview())
 
-    def test_empty_detection_clears_cached_boxes_on_current_video_frames(self):
+    def test_skipped_frames_never_draw_cached_boxes(self):
         drawn = []
 
         def configure(job, capture, model, clock):
@@ -424,89 +431,42 @@ class VideoDemoTests(unittest.TestCase):
             job, _, _, _, _ = self.run_job(temporary, count=6, configure=configure,
                                           options=VideoOptions(classes=(0,), skip_frames=2))
             self.assertEqual(job.snapshot()["status"], "complete")
-            self.assertEqual(drawn, [(0, True), (1, True), (2, True), (3, True), (4, False), (5, False)])
+            self.assertEqual(drawn, [(0, True), (3, False)])
 
-    def test_real_playback_keeps_showing_frames_while_detection_is_blocked(self):
-        entered, release, played = threading.Event(), threading.Event(), threading.Event()
+    def test_boxes_wait_for_the_matching_frame_and_never_leak_to_skipped_frames(self):
+        entered, release = threading.Event(), threading.Event()
         capture = FakeCapture(10, fps=20)
         drawn = []
-
-        def plot(img, **kwargs):
-            drawn.append(int(img[0, 0, 0]))
-            return img.copy()
-
         model = MagicMock()
         def predict(**kwargs):
-            if model.predict.call_count > 1:
+            index = int(kwargs["source"][0, 0, 0])
+            if index == 3:
                 entered.set()
                 if not release.wait(4):
-                    raise RuntimeError("Blocked detection was not released")
+                    raise RuntimeError("Detection was not released")
+            def plot(img, **settings):
+                self.assertEqual(int(img[0, 0, 0]), index)
+                drawn.append(index)
+                return img.copy()
             return [SimpleNamespace(plot=plot)]
         model.predict.side_effect = predict
         with tempfile.TemporaryDirectory() as temporary, patch("cv2.VideoCapture", return_value=capture):
             job = VideoJob(model, "clip.mp4", temporary, VideoOptions(classes=(0,), skip_frames=2))
-            update = job.update
-            def publish(**values):
-                update(**values)
-                if values.get("displayed_frames") == 10:
-                    played.set()
-            job.update = publish
             try:
                 job.start()
                 self.assertTrue(entered.wait(2))
-                self.assertTrue(played.wait(2), "Playback blocked on detection")
-                self.assertEqual(drawn, list(range(10)))
-                self.assertEqual(job.snapshot()["dropped_frames"], 0)
-                self.assertTrue(job.thread.is_alive())  # Closing waits for the model to finish.
+                self.assertEqual(job.snapshot()["displayed_frames"], 3)
+                self.assertEqual(drawn, [0])
             finally:
                 release.set()
                 job.thread.join(3)
             self.assertFalse(job.thread.is_alive())
             self.assertEqual(job.snapshot()["status"], "complete", job.snapshot()["error"])
+            self.assertEqual(drawn, [0, 3, 6, 9])
+            self.assertEqual(job.snapshot()["displayed_frames"], 10)
+            self.assertEqual(job.snapshot()["skipped_detections"], 6)
+            self.assertEqual(job.snapshot()["dropped_frames"], 0)
             self.assertTrue(capture.released)
-
-
-class DetectionWorkerTests(unittest.TestCase):
-    def test_pending_detection_is_replaced_and_completions_are_counted(self):
-        entered, release = threading.Event(), threading.Event()
-        indices = []
-        def predict(frame):
-            index = int(frame[0, 0, 0])
-            indices.append(index)
-            if index == 1:
-                entered.set()
-                release.wait(3)
-            return index, 5.0
-        worker = DetectionWorker(predict, VideoOptions(), 0, 5.0)
-        worker.start()
-        try:
-            worker.submit(np.full((2, 2, 3), 1, dtype=np.uint8))
-            self.assertTrue(entered.wait(2))
-            worker.submit(np.full((2, 2, 3), 2, dtype=np.uint8))
-            worker.submit(np.full((2, 2, 3), 3, dtype=np.uint8))
-            self.assertEqual(int(worker.pending[0, 0, 0]), 3)
-            release.set()
-            with worker.condition:
-                self.assertTrue(worker.condition.wait_for(lambda: worker.processed == 3, timeout=2))
-            self.assertEqual(indices, [1, 3])
-            self.assertEqual(worker.result, 3)
-        finally:
-            release.set()
-            worker.close()
-        self.assertFalse(worker.thread.is_alive())
-
-    def test_background_failure_is_surfaced_and_thread_closes(self):
-        worker = DetectionWorker(MagicMock(side_effect=ValueError("model failed")), VideoOptions(), None, 0)
-        worker.start()
-        try:
-            worker.submit(np.zeros((2, 2, 3), dtype=np.uint8))
-            with worker.condition:
-                self.assertTrue(worker.condition.wait_for(lambda: worker.error is not None, timeout=2))
-            with self.assertRaisesRegex(RuntimeError, "model failed"):
-                worker.snapshot(0)
-        finally:
-            worker.close()
-        self.assertFalse(worker.thread.is_alive())
 
 
 if __name__ == "__main__":
