@@ -368,8 +368,10 @@ class FasterRCNNTests(unittest.TestCase):
         self.assertIn("RUN_TRAINING = True", cells["c2c6edcb"])
         self.assertIn("ANNOTATION_CORRECTIONS = 'annotation_patches/cross_class_v1/decisions.csv'", cells["c2c6edcb"])
         self.assertIn("'augmentation.enabled=true'", cells["e5152613"])
-        self.assertIn("RUN_EVALUATION = not globals().get('RUN_TRAINING', False)", cells["eval-session-config"])
-        self.assertNotIn("train_run", cells["eval-session-runner"])
+        self.assertIn("RUN_EVALUATION = not RUN_TRAINING", cells["eval-session-config"])
+        self.assertNotIn("eval-session-install", cells)
+        self.assertNotIn("eval-session-preflight", cells)
+        self.assertNotIn("eval-session-runner", cells)
 
     def test_notebook_hydra_overrides_compose_for_every_command(self):
         from hydra import compose, initialize_config_dir
@@ -420,7 +422,11 @@ class FasterRCNNTests(unittest.TestCase):
         setup_tree = ast.parse(cells["eval-session-config"])
         setup_body = next(node.body for node in setup_tree.body if isinstance(node, ast.If))
         setup = ast.unparse(ast.Module(body=setup_body, type_ignores=[]))
-        data_setup = setup[setup.index("PREPARED_TAG ="):setup.index("OUTPUT_ROOT =")]
+        shared = cells["c2c6edcb"]
+        data_setup = shared[shared.index("PREPARED_TAG ="):shared.index("OUTPUT_ROOT =")]
+        data_args_node = next(node for node in ast.parse(setup).body if isinstance(node, ast.Assign)
+                              and any(isinstance(target, ast.Name) and target.id == "EVALUATION_DATA_ARGS"
+                                      for target in node.targets))
         args_node = next(node for node in ast.parse(setup).body if isinstance(node, ast.Assign)
                          and any(isinstance(target, ast.Name) and target.id == "EVALUATION_ARGS"
                                  for target in node.targets))
@@ -442,6 +448,7 @@ class FasterRCNNTests(unittest.TestCase):
                                      RUN_EVALUATION=True,
                                      sys=SimpleNamespace(executable="python"))
                     exec(data_setup, namespace)
+                    exec(compile(ast.Module(body=[data_args_node], type_ignores=[]), "<data args>", "exec"), namespace)
                     namespace["analysis_prepared_dir"] = lambda uri: root / "cache"
                     namespace["run_command"] = lambda args, stage: calls.append(args)
                     exec(compile(ast.Module(body=[args_node], type_ignores=[]), "<settings>", "exec"), namespace)
