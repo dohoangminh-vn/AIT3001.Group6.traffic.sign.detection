@@ -364,6 +364,12 @@ class FasterRCNNTests(unittest.TestCase):
         self.assertIn("'data.image_size=640'", source)
         self.assertNotIn("'model.train_args", source)
         self.assertNotIn("run_8o1lxum2", source)
+        cells = {item["id"]: "".join(item["source"]) for item in notebook["cells"]}
+        self.assertIn("RUN_TRAINING = True", cells["c2c6edcb"])
+        self.assertIn("ANNOTATION_CORRECTIONS = 'annotation_patches/cross_class_v1/decisions.csv'", cells["c2c6edcb"])
+        self.assertIn("'augmentation.enabled=true'", cells["e5152613"])
+        self.assertIn("RUN_EVALUATION = not globals().get('RUN_TRAINING', False)", cells["eval-session-config"])
+        self.assertNotIn("train_run", cells["eval-session-runner"])
 
     def test_notebook_hydra_overrides_compose_for_every_command(self):
         from hydra import compose, initialize_config_dir
@@ -377,8 +383,9 @@ class FasterRCNNTests(unittest.TestCase):
                          DATA_CLEANING_ARGS=["data.same_class_merge_iou=0.5"], DATA_SPLIT_ARGS=[],
                          analysis_prepared_dir=lambda uri: Path("/kaggle/working/analysis"),
                          sys=SimpleNamespace(executable="python"))
-        setup = ast.parse("".join(notebook["cells"][1]["source"]))
-        evaluation_args = next(node.value for node in setup.body if isinstance(node, ast.Assign)
+        setup = ast.parse(next("".join(item["source"]) for item in notebook["cells"]
+                               if item["id"] == "eval-session-config"))
+        evaluation_args = next(node.value for node in ast.walk(setup) if isinstance(node, ast.Assign)
                                and any(isinstance(target, ast.Name) and target.id == "EVALUATION_ARGS"
                                        for target in node.targets))
         namespace["EVALUATION_ARGS"] = eval(compile(ast.Expression(evaluation_args), "<evaluation args>", "eval"), namespace)
@@ -410,7 +417,9 @@ class FasterRCNNTests(unittest.TestCase):
         import io
         notebook = read_json("notebooks/kaggle_fasterrcnn_pipeline.ipynb")
         cells = {item["id"]: "".join(item["source"]) for item in notebook["cells"]}
-        setup = cells["c2c6edcb"]
+        setup_tree = ast.parse(cells["eval-session-config"])
+        setup_body = next(node.body for node in setup_tree.body if isinstance(node, ast.If))
+        setup = ast.unparse(ast.Module(body=setup_body, type_ignores=[]))
         data_setup = setup[setup.index("PREPARED_TAG ="):setup.index("OUTPUT_ROOT =")]
         args_node = next(node for node in ast.parse(setup).body if isinstance(node, ast.Assign)
                          and any(isinstance(target, ast.Name) and target.id == "EVALUATION_ARGS"
@@ -430,6 +439,7 @@ class FasterRCNNTests(unittest.TestCase):
                                      SPLIT_MANIFEST="fixed.json", EVALUATION_GROUND_TRUTH=mode,
                                      EVAL_SPLIT="val", ARTIFACT_URI="wandb://team/project/run_abc_model:v0",
                                      RUN_DIR=root, DATA_ROOT=root, TRACKING_MODE="offline",
+                                     RUN_EVALUATION=True,
                                      sys=SimpleNamespace(executable="python"))
                     exec(data_setup, namespace)
                     namespace["analysis_prepared_dir"] = lambda uri: root / "cache"

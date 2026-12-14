@@ -3,7 +3,7 @@ weights: COCO_V1
 imgsz: ${data.image_size}
 # One size per FPN level, in input-image pixels after letterbox.
 anchor_sizes: [32, 64, 128, 256, 512]
-batch_size: 2
+batch_size: 16
 fraction: 1.0
 epochs: 20
 patience: 10
