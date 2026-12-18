@@ -892,14 +892,16 @@
     #overallErrorComparison table tr.total-row td,
     #errorComparison table tr.total-row td { background: var(--bg-subtle); color: var(--ink-main); font-weight: 750; border-top: 1.5px solid var(--ink-main); }
 
-    #smallObjectMetricsChart .chart-figure-btn {
+    #smallObjectMetricsChart .chart-figure-btn,
+    #smallSign3363Comparison .chart-figure-btn {
       display: flex; align-items: center; justify-content: center;
       flex: 1; min-height: 0; width: 100%;
-      padding: 12px; background: #ffffff;
+      padding: 10px; background: #ffffff;
       border: 1px solid var(--border); border-radius: 8px;
       cursor: zoom-in;
     }
-    #smallObjectMetricsChart .chart-figure-btn img {
+    #smallObjectMetricsChart .chart-figure-btn img,
+    #smallSign3363Comparison .chart-figure-btn img {
       max-width: 100%; max-height: 100%;
       object-fit: contain; display: block;
     }
@@ -1413,8 +1415,18 @@
     <!-- SLIDE 32 -->
     <section class="slide small-results-filled" data-title="Biển nhỏ: Faster R-CNN v2 cải tiến"><div class="slide-header"><div class="header-top"><h2 class="slide-h">Biển nhỏ: Faster R-CNN v2 cải tiến</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">Diện tích GT tính trên ảnh gốc (tập Val). Các ngưỡng là tích lũy, các chỉ số hiển thị theo <strong>%</strong>.</div></div><div class="slide-body"><table class="acad"><thead><tr><th>Diện tích GT</th><th class="num">Số GT</th><th class="num">mAP@0.5:0.95</th><th class="num">mAP@0.5</th><th class="num">Recall</th></tr></thead><tbody><tr class=""><td>&lt; 128 px²</td><td class="num">335</td><td class="num">24,07%</td><td class="num">54,75%</td><td class="num">60,00%</td></tr><tr class=""><td>&lt; 256 px²</td><td class="num">499</td><td class="num">32,66%</td><td class="num">63,25%</td><td class="num">69,74%</td></tr><tr class=""><td>&lt; 512 px²</td><td class="num">643</td><td class="num">40,76%</td><td class="num">71,12%</td><td class="num">75,43%</td></tr><tr class="small-primary"><td>&lt; 1.024 px²<small>Ngưỡng chính</small></td><td class="num">777</td><td class="num">45,95%</td><td class="num">76,02%</td><td class="num">78,51%</td></tr></tbody></table><p class="read-callout"><strong>So với baseline ở &lt; 1.024 px²:</strong> mAP@0.5:0.95 tăng <strong>+26,08 điểm</strong>, mAP@0.5 tăng <strong>+36,89 điểm</strong> và Recall tăng <strong>+34,75 điểm</strong>.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
 
-    <!-- SLIDE 33 -->
+    <!-- SLIDE 35 -->
     <section class="slide small-results-filled" data-title="Biển nhỏ: YOLOv8s cải tiến"><div class="slide-header"><div class="header-top"><h2 class="slide-h">Biển nhỏ: YOLOv8s cải tiến</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">Diện tích GT tính trên ảnh gốc (tập Val). Các ngưỡng là tích lũy, các chỉ số hiển thị theo <strong>%</strong>.</div></div><div class="slide-body"><table class="acad"><thead><tr><th>Diện tích GT</th><th class="num">Số GT</th><th class="num">mAP@0.5:0.95</th><th class="num">mAP@0.5</th><th class="num">Recall</th></tr></thead><tbody><tr class=""><td>&lt; 128 px²</td><td class="num">335</td><td class="num">37,56%</td><td class="num">70,01%</td><td class="num">72,84%</td></tr><tr class=""><td>&lt; 256 px²</td><td class="num">499</td><td class="num">47,80%</td><td class="num">79,31%</td><td class="num">79,56%</td></tr><tr class=""><td>&lt; 512 px²</td><td class="num">643</td><td class="num">52,59%</td><td class="num">81,74%</td><td class="num">83,05%</td></tr><tr class="small-primary"><td>&lt; 1.024 px²<small>Ngưỡng chính</small></td><td class="num">777</td><td class="num">56,43%</td><td class="num">84,47%</td><td class="num">85,20%</td></tr></tbody></table><p class="read-callout"><strong>Ở &lt; 1.024 px²:</strong> vượt baseline <strong>+36,56 / +45,34 / +41,44 điểm</strong> và cao hơn Faster R-CNN <strong>+10,48 điểm</strong> mAP@0.5:0.95.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
+
+    <!-- SLIDE 36 -->
+    <section class="slide" id="smallSign3363Comparison" data-title="Biển nhỏ: Minh họa ảnh 3363.png">
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Minh họa trực quan trên ảnh 3363.png (5 biển nhỏ)</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">So sánh trực tiếp <strong>3 mô hình</strong> trên cùng 5 biển cực nhỏ (<strong>30–168 px²</strong>): xanh lá nét liền = GT, hồng nét đứt = dự đoán.</div></div>
+      <div class="slide-body">
+        <button class="chart-figure-btn" type="button" aria-label="Phóng to ảnh so sánh trực quan 3363.png giữa 3 mô hình" onclick="openLightbox('assets/small_sign_3363_comparison.png', 'So sánh trực quan 3 mô hình trên ảnh 3363.png (5 biển 30–168 px²): Baseline 0/5 → Faster R-CNN v2 1/5 → YOLOv8s tốt nhất 2/5 (bắt được biển 6×5 px, 0 FP).')"><img src="assets/small_sign_3363_comparison.png" alt="So sánh trực quan ảnh 3363.png giữa YOLOv8s baseline, Faster R-CNN v2 tốt nhất và YOLOv8s tốt nhất trên 5 biển báo cực nhỏ" /></button>
+        <p class="read-callout"><strong>Tiến bộ rõ rệt:</strong> Baseline <strong>0/5</strong> → Faster R-CNN v2 <strong>1/5</strong> (đúng GT#3, lệch GT#2) → YOLOv8s tốt nhất <strong>2/5</strong> (bắt được GT#5 chỉ <strong>6×5 px</strong>, 0 FP).</p>
+      </div>
+      <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
+    </section>
 
     <!-- SLIDE 34 -->
     <section class="slide" id="errorComparison" data-title="Phân tích lỗi trên biển báo nhỏ">
@@ -1463,7 +1475,7 @@
     <!-- Navigation Controls -->
     <div class="nav-controls" aria-label="Điều khiển slide">
       <button class="nav-btn" onclick="prevSlide()" title="Slide trước (←)">←</button>
-      <span class="slide-counter"><span id="current">1</span> / <span id="total">39</span></span>
+      <span class="slide-counter"><span id="current">1</span> / <span id="total">40</span></span>
       <button class="nav-btn" onclick="nextSlide()" title="Slide sau (→)">→</button>
       <button class="nav-btn" onclick="toggleGrid()" title="Xem toàn bộ slide (G)">☰</button>
     </div>

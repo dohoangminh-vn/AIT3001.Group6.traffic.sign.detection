@@ -30,6 +30,18 @@ Tất cả mô hình dùng chung phép chia cố định theo tuyến đường 
 | Faster R-CNN v2 Tốt nhất | `54.75%` / `60.00%` | `76.02%` / `45.95%` / `78.51%` | 312 |
 | **YOLOv8s Tốt nhất** | **`70.01%` / `72.84%`** | **`84.47%` / `56.43%` / `85.20%`** | **263** |
 
+### So sánh trực quan trên biển báo nhỏ (ảnh `3363.png`)
+
+<p align="center">
+  <img src="assets/small_sign_3363_comparison.png" alt="So sánh trực quan trên ảnh 3363.png giữa YOLOv8s baseline, Faster R-CNN v2 tốt nhất và YOLOv8s tốt nhất trên 5 biển báo cực nhỏ" width="880" />
+</p>
+
+Trên cùng ảnh `3363.png` (tập Val) gồm **5 biển báo cực nhỏ (`30–168 px²`)** — khung xanh lá nét liền là nhãn chuẩn (GT), khung hồng nét đứt là dự đoán:
+
+- **YOLOv8s Baseline (`640 px`) — `0/5` đúng**: bỏ sót toàn bộ 5/5 biển báo nhỏ.
+- **Faster R-CNN v2 Tốt nhất (`1280 px`, anchor `16`) — `1/5` đúng**: phát hiện chính xác `GT#3` (*Nguy hiểm*, `12×14 px`, `IoU=0.864`, `conf=0.996`); lệch vị trí kèm nhầm lớp `GT#2` (*Cấm rẽ*, `9×10 px`, `IoU=0.493`) sang *Cấm còn lại* cùng `1 FP` gần kề; bỏ sót 3 biển `30 px²`.
+- **YOLOv8s Tốt nhất (`1280 px`, tiling `480`) — `2/5` đúng (`0 FP`)**: phát hiện đúng `GT#3` (`IoU=0.830`) và là mô hình **duy nhất** bắt được biển siêu nhỏ `GT#5` (*Cấm ngược chiều*, `6×5 px`, `30 px²`, `IoU=0.647`); định vị đúng `GT#2` (`IoU=0.670`, chỉ nhầm lớp do ký hiệu mũi tên quá mờ). Cả 3 mô hình đều bỏ sót 2 biển `5×6 px` (`GT#4`, `GT#6`).
+
 > *(Tất cả sản phẩm nộp bài — `Nhom06_DeTai01.pdf`, `Nhom06_DeTai01_Slides.pdf`, `traffic_sign_slides.html`, `weights/`, `demo_sample_video.mp4` — đều nằm trong [thư mục Google Drive công khai](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2).)*
 
 ---
@@ -85,7 +97,7 @@ Phép chia cố định theo tuyến đường (`splits/train_val_test_v1.json`)
 ## 3. Hướng dẫn chạy Notebook trên Kaggle
 
 ### Thiết lập chung cho mọi phiên Kaggle
-1. Tải lên [notebooks/kaggle_pipeline.ipynb](notebooks/kaggle_pipeline.ipynb) (YOLOv8) hoặc [notebooks/kaggle_fasterrcnn_pipeline.ipynb](notebooks/kaggle_fasterrcnn_pipeline.ipynb) (Faster R-CNN v2) vào Kaggle.
+1. Tải lên [notebooks/kaggle_yolo_pipeline.ipynb](notebooks/kaggle_yolo_pipeline.ipynb) (YOLOv8) hoặc [notebooks/kaggle_fasterrcnn_pipeline.ipynb](notebooks/kaggle_fasterrcnn_pipeline.ipynb) (Faster R-CNN v2) vào Kaggle.
 2. Bật **Accelerator: GPU T4**, bật **Internet**, thêm dataset `ducmonday/zalo-traffic-sign` và bật Secret `WANDB_API_KEY`.
 3. Chạy 3 ô đầu tiên: **Cấu hình** (đã mặc định `REPO_REF = 'main'`) → **Install and preflight** → **Command runner**.
 
@@ -97,7 +109,7 @@ Phép chia cố định theo tuyến đường (`splits/train_val_test_v1.json`)
 | **YOLOv8s Tốt nhất** | `wandb://ducholmes-vietnam-national-university-hanoi/Traffic Sign/run_tjb64i3d_model:v1` | `1280` | `480` | `0.45` | `0.80` |
 | **Faster R-CNN v2 Tốt nhất** | `wandb://ducholmes-vietnam-national-university-hanoi/Traffic Sign/run_7l2eo10d_model:v0` | `1280` | `false` | `0.25` | `0.75` |
 
-### 3.1. Notebook YOLOv8 (`notebooks/kaggle_pipeline.ipynb`)
+### 3.1. Notebook YOLOv8 (`notebooks/kaggle_yolo_pipeline.ipynb`)
 - **Train**:
   - Ô 1: Baseline đặt `SAME_CLASS_MERGE_IOU = None`, `ANNOTATION_CORRECTIONS = None`; bản tốt nhất đặt `SAME_CLASS_MERGE_IOU = 0.5`, `ANNOTATION_CORRECTIONS = 'annotation_patches/cross_class_v1/decisions.csv'`.
   - Chạy **Prepare the grouped street split** → **Train one selected model** (chỉnh `data.image_size`, `model.train_args.tile`, `augmentation.enabled` tương ứng `640/false/false` hoặc `1280/480/true`) → bỏ comment ô **Select the exact source run** để lấy `RUN_NAME` và `ARTIFACT_URI`.
@@ -213,7 +225,7 @@ python export_reports.py analysis.run_dir=outputs/runs/yolov8s-best analysis.exp
 ```text
 ├── configs/             # Cấu hình Hydra (config.yaml, model/yolov8*.yaml, model/fasterrcnn.yaml)
 ├── src/                 # Mã nguồn lõi (dữ liệu, YOLO, Faster R-CNN, đánh giá, chẩn đoán, demo)
-├── notebooks/           # Notebook Kaggle: kaggle_pipeline.ipynb & kaggle_fasterrcnn_pipeline.ipynb
+├── notebooks/           # Notebook Kaggle: kaggle_yolo_pipeline.ipynb & kaggle_fasterrcnn_pipeline.ipynb
 ├── splits/              # Phép chia cố định theo tuyến đường (train_val_test_v1.json)
 ├── annotation_patches/  # Gói rà soát nhãn thủ công (cross_class_v1/decisions.csv)
 ├── slides/ & assets/    # Slide thuyết trình HTML & ảnh GIF demo
