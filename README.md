@@ -2,7 +2,7 @@
 
 > **Liên kết nhanh:** [Dữ liệu Kaggle (`ducmonday/zalo-traffic-sign`)](https://www.kaggle.com/datasets/ducmonday/zalo-traffic-sign) · [Weights & Biases (`Traffic Sign`)](https://wandb.ai/ducholmes-vietnam-national-university-hanoi/Traffic%20Sign) · [Google Drive (Báo cáo, Slide, Trọng số, Demo)](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2) · [Slide HTML](slides/index.html)
 
-Bài tập lớn môn **Học sâu (AIT3001 — Nhóm 6)** đối sánh **YOLOv8s** (1 giai đoạn, Ultralytics) và **Faster R-CNN ResNet-50-FPN v2** (2 giai đoạn, TorchVision) trên bộ dữ liệu camera hành trình Việt Nam **ZA Traffic 2020** (4 500 ảnh, 7 lớp biển báo), quản lý cấu hình bằng Hydra, huấn luyện GPU trên Kaggle và kèm ứng dụng demo video cục bộ (**Streamlit + OpenVINO**).
+Bài tập lớn môn **Học sâu (AIT3001 — Nhóm 6)** đối sánh **YOLOv8s** (one-stage, Ultralytics) và **Faster R-CNN ResNet-50-FPN v2** (two-stage, TorchVision) trên bộ dữ liệu camera hành trình Việt Nam **ZA Traffic 2020** (4 500 ảnh, 7 lớp biển báo), quản lý cấu hình bằng Hydra, huấn luyện GPU trên Kaggle và kèm ứng dụng demo video cục bộ (**Streamlit + OpenVINO**).
 
 <p align="center">
   <img src="assets/demo.gif" alt="Demo phát hiện biển báo giao thông Việt Nam bằng YOLOv8s OpenVINO FP32" width="760" />
@@ -36,7 +36,7 @@ Tất cả mô hình dùng chung phép chia cố định theo tuyến đường 
   <img src="assets/small_sign_3363_comparison.png" alt="So sánh trực quan trên ảnh 3363.png giữa YOLOv8s baseline, Faster R-CNN v2 tốt nhất và YOLOv8s tốt nhất trên 5 biển báo cực nhỏ" width="880" />
 </p>
 
-Trên cùng ảnh `3363.png` (tập Val) gồm **5 biển báo cực nhỏ (`30–168 px²`)** — khung xanh lá nét liền là nhãn chuẩn (GT), khung hồng nét đứt là dự đoán:
+Trên cùng ảnh `3363.png` (tập Val) gồm **5 biển báo cực nhỏ (`30–168 px²`)** — khung xanh lá nét liền là ground truth (GT), khung hồng nét đứt là prediction:
 
 - **YOLOv8s Baseline (`640 px`) — `0/5` đúng**: bỏ sót toàn bộ 5/5 biển báo nhỏ.
 - **Faster R-CNN v2 Tốt nhất (`1280 px`, anchor `16`) — `1/5` đúng**: phát hiện chính xác `GT#3` (*Nguy hiểm*, `12×14 px`, `IoU=0.864`, `conf=0.996`); lệch vị trí kèm nhầm lớp `GT#2` (*Cấm rẽ*, `9×10 px`, `IoU=0.493`) sang *Cấm còn lại* cùng `1 FP` gần kề; bỏ sót 3 biển `30 px²`.
