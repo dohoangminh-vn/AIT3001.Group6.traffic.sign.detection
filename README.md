@@ -22,7 +22,7 @@ Tất cả mô hình dùng chung phép chia cố định theo tuyến đường 
 | **YOLOv8s Tốt nhất** | `1280 px`, tiling `480`, lọc nhãn, HSV, NMS `0.80` | **`86.71` / `58.85`** | **`79.76` / `54.47`** | [Drive (`21.6 MB`)](https://drive.google.com/file/d/1TnynqAaU0zKiMhhkgGEOoZeAgyEuCRzd/view) · [W&B](https://wandb.ai/ducholmes-vietnam-national-university-hanoi/Traffic%20Sign/artifacts/model/run_tjb64i3d_model/v1) |
 | **Faster R-CNN v2 Tốt nhất** | `1280 px`, anchor `[16..256]`, lọc nhãn, HSV, NMS `0.75` | `80.99` / `52.36` | `77.19` / `49.82` | [Drive (`165.5 MB`)](https://drive.google.com/file/d/1YfK5dK95aEdqBPaxbkUIbeGr3PIqp1LM/view) · [W&B](https://wandb.ai/ducholmes-vietnam-national-university-hanoi/Traffic%20Sign/artifacts/model/run_7l2eo10d_model/v0) |
 
-**Hiệu năng biển báo nhỏ** *(tập Val, diện tích hộp bao tính trên ảnh gốc)*:
+**Hiệu năng biển báo nhỏ** *(tập Val, diện tích bounding box tính trên ảnh gốc)*:
 
 | Mô hình | `< 128 px²` mAP@0.5 / Recall | `< 1024 px²` mAP@0.5 / mAP@0.5:0.95 / Recall | Tổng lỗi (`< 1024 px²`) |
 |---|---:|---:|---:|
