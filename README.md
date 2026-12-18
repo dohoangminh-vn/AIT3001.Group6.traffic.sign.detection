@@ -30,7 +30,7 @@ Tất cả mô hình dùng chung phép chia cố định theo tuyến đường 
 | Faster R-CNN v2 Tốt nhất | `54.75%` / `60.00%` | `76.02%` / `45.95%` / `78.51%` | 312 |
 | **YOLOv8s Tốt nhất** | **`70.01%` / `72.84%`** | **`84.47%` / `56.43%` / `85.20%`** | **263** |
 
-> *(Tất cả sản phẩm nộp bài — `Nhom06_DeTai01.pdf`, `Nhom06_DeTai01_Slides.pdf`, `traffic_sign_slides.html`, `weights/`, `demo_sample_video.mp4` và mã nguồn LaTeX Overleaf — đều nằm trong [thư mục Google Drive công khai](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2).)*
+> *(Tất cả sản phẩm nộp bài — `Nhom06_DeTai01.pdf`, `Nhom06_DeTai01_Slides.pdf`, `traffic_sign_slides.html`, `weights/`, `demo_sample_video.mp4` — đều nằm trong [thư mục Google Drive công khai](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2).)*
 
 ---
 
