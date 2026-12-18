@@ -1,0 +1,12 @@
+[runner]
+# Full generation-2 GC after every fragment can pause a loaded model for
+# hundreds of milliseconds. Keep Python's normal automatic GC enabled.
+postScriptGC = false
+
+[theme]
+base = "light"
+primaryColor = "#087f8c"
+backgroundColor = "#f5f8fa"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#142b3b"
+font = "sans serif"

@@ -11,5 +11,8 @@ __pycache__/
 *.pt
 .env
 output/
-
+docs/
+/Traffic_Sign
+overleaf/
 AGENTS.md
+/slides

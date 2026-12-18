@@ -4,30 +4,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from src.analysis import read_json
-from src.evaluation import _small_object_wandb_metrics, operating_metrics, run_evaluation
+from src.analysis import read_json, write_json
+from src.evaluation import operating_metrics, run_evaluation
 from src.small_object_metrics import log_small_object_metrics
 from src.tuning import _map
 from test_analysis import config, source_fixture
 
 
 class OperatingMetricTests(unittest.TestCase):
-    def test_small_object_history_includes_ap_and_counts_and_skips_undefined_ap(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "small.csv"
-            path.write_text(
-                "area_cutoff_px2_exclusive,gt_bbox_count,gt_image_count,ap50,ap50_95\n"
-                "128,3,2,0.0,0.25\n"
-                "256,0,0,,\n",
-                encoding="utf-8",
-            )
-            values = _small_object_wandb_metrics(path)
-        self.assertEqual(values["small_eval/area_lt_128/AP50"], 0.0)
-        self.assertEqual(values["small_eval/area_lt_128/AP50_95"], 0.25)
-        self.assertEqual(values["small_eval/area_lt_128/gt_bbox_count"], 3)
-        self.assertEqual(values["small_eval/area_lt_256/gt_image_count"], 0)
-        self.assertNotIn("small_eval/area_lt_256/AP50", values)
-
     def test_wrong_class_empty_predictions_and_size_denominators(self):
         records = [{"image": "1.png", "ground_truths": [
             {"class_id": 0, "box": [0, 0, 8, 8]},
@@ -67,7 +51,7 @@ class OperatingMetricTests(unittest.TestCase):
         args = model.val.call_args.kwargs
         self.assertEqual(args["tile"], 640)
         self.assertEqual(args["conf"], 0.001)
-        self.assertEqual(args["batch"], 1)
+        self.assertEqual(args["batch"], cfg.tuning.batch_size)
 
     def test_evaluate_keeps_ap_separate_from_operating_confidence(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -76,6 +60,8 @@ class OperatingMetricTests(unittest.TestCase):
             cfg = config()
             cfg.analysis.checkpoint = str(root / "best.pt")
             cfg.analysis.run_dir = str(root)
+            cfg.data.prepared_dir = str(root)
+            write_json(root / "split.json", expected)
             cfg.evaluation.conf = 0.75
             cfg.evaluation.device = "cpu"
             cfg.tracking.mode = "offline"
@@ -90,24 +76,25 @@ class OperatingMetricTests(unittest.TestCase):
             torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
             wandb = MagicMock()
             with patch.dict("sys.modules", {"ultralytics": ultralytics, "torch": torch, "wandb": wandb}), \
-                 patch("src.evaluation.prepare_analysis", return_value="data.yaml"), \
+                 patch("src.evaluation.resolve_analysis", return_value=(cfg, root, root / "best.pt", expected)), \
+                 patch("src.evaluation.prepare_analysis", return_value=root / "data.yaml"), \
                  patch("src.evaluation._load_dataset", return_value=([], None, {0: "a"})), \
                  patch("src.evaluation.collect_predictions", return_value=(records, {0: "a"})), \
-                 patch("src.small_object_metrics._load_validation_ground_truth", return_value=(dataset, {})), \
-                 patch("src.small_object_metrics.evaluate_coco_predictions", return_value=(0.8, 0.5)), \
+                 patch("src.evaluation._load_validation_ground_truth", return_value=(dataset, {})), \
+                 patch("src.evaluation.evaluate_coco_predictions", return_value=(0.8, 0.5)), \
                  patch("src.small_object_metrics._run_coco_area_eval", return_value=(0.8, 0.5)):
                 output = run_evaluation(cfg)
             self.assertEqual(model.val.call_args.kwargs["conf"], 0.001)
-            self.assertEqual(model.val.call_args.kwargs["batch"], 1)
+            self.assertEqual(model.val.call_args.kwargs["batch"], cfg.evaluation.batch_size)
             summary = read_json(output / "metrics.json")
             self.assertEqual(summary["operating"]["fn"], 1)
             self.assertEqual(summary["ultralytics"]["map50"], 0.8)
-            self.assertTrue((output / "small_object_metrics.csv").is_file())
-            wandb_run = wandb.init.return_value.__enter__.return_value
-            logged = wandb_run.log.call_args.args[0]
-            self.assertIn("small_eval/area_lt_128/AP50", logged)
-            self.assertIn("small_eval/area_lt_128/gt_bbox_count", logged)
-            self.assertEqual(logged["small_eval/area_lt_128/AP50"], 0.8)
+            self.assertFalse((output / "small_object_metrics.csv").exists())
+            self.assertFalse((output / "size_recall.csv").exists())
+            self.assertFalse((output / "ground_truth_matches.csv").exists())
+            logged = wandb.init.return_value.__enter__.return_value.log.call_args.args[0]
+            self.assertFalse(any("small_eval" in key for key in logged))
+
 
 
 if __name__ == "__main__":

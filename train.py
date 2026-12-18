@@ -7,9 +7,10 @@ from omegaconf import DictConfig
 @hydra.main(version_base="1.3", config_path="configs", config_name="config")
 def main(cfg: DictConfig) -> None:
     if cfg.prepare_only:
-        from src.data import prepare
+        from src.data import preparation_options, prepare
 
-        print(prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction))
+        print(prepare(cfg.data.root, cfg.data.prepared_dir, cfg.seed, cfg.data.val_fraction,
+                      **preparation_options(cfg.data)))
     elif cfg.model.backend == "yolo":
         from src.yolo import train
 
