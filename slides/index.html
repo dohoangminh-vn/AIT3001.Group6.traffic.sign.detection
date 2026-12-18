@@ -860,9 +860,12 @@
     .faster-loss math { font-size: 29px; margin: 5px 0; }
     .faster-loss .loss-definitions p { font-size: 20px !important; margin: 0 0 9px; }
 
-    #resultsComparison .combined-results td:first-child { width: 56%; }
-    #resultsComparison .combined-results td, #resultsComparison .combined-results th { padding: 10px 14px !important; }
-    #resultsComparison .combined-results small { font-size: 18px !important; line-height: 1.25; }
+    #resultsComparison .combined-results { font-size: 20px !important; }
+    #resultsComparison .combined-results td:first-child { width: 58%; }
+    #resultsComparison .combined-results td, #resultsComparison .combined-results th { padding: 8px 14px !important; }
+    #resultsComparison .combined-results th { font-size: 19px !important; }
+    #resultsComparison .combined-results small { display: inline; font-size: 16px !important; margin-top: 0; margin-left: 6px; color: var(--ink-soft); }
+    #resultsComparison .combined-results .result-best td { background: var(--teal-soft); color: var(--ink-main); font-weight: 750; }
 
     #smallModelComparison table { table-layout: fixed; }
     #smallModelComparison table th:first-child { width: 38%; }
@@ -882,10 +885,24 @@
     #hsvAugment .hsv-example img { width: 100%; flex: 1; min-height: 0; object-fit: contain; background: var(--bg-subtle); }
     #hsvAugment .hsv-example figcaption { text-align: center; font-size: 19px; line-height: 1.25; font-weight: 650; }
 
-    #errorComparison table th:nth-child(1) { width: 20%; }
-    #errorComparison table th:nth-child(2) { width: 37%; }
-    #errorComparison table td, #errorComparison table th { padding: 11px 10px !important; }
-    #errorComparison table td:nth-child(2) { font-size: 20px; }
+    #overallErrorComparison table th:nth-child(1),
+    #errorComparison table th:nth-child(1) { width: 34%; }
+    #overallErrorComparison table td, #overallErrorComparison table th,
+    #errorComparison table td, #errorComparison table th { padding: 11px 12px !important; font-size: 21px !important; }
+    #overallErrorComparison table tr.total-row td,
+    #errorComparison table tr.total-row td { background: var(--bg-subtle); color: var(--ink-main); font-weight: 750; border-top: 1.5px solid var(--ink-main); }
+
+    #smallObjectMetricsChart .chart-figure-btn {
+      display: flex; align-items: center; justify-content: center;
+      flex: 1; min-height: 0; width: 100%;
+      padding: 12px; background: #ffffff;
+      border: 1px solid var(--border); border-radius: 8px;
+      cursor: zoom-in;
+    }
+    #smallObjectMetricsChart .chart-figure-btn img {
+      max-width: 100%; max-height: 100%;
+      object-fit: contain; display: block;
+    }
 
     .small-results-filled table th:first-child { width: 27%; }
     .small-results-filled table td, .small-results-filled table th { padding: 15px 14px !important; }
@@ -908,17 +925,19 @@
     #teamAssignments .team-assignment-row ul.clean { font-size: 23px !important; gap: 8px !important; line-height: 1.4; }
 
     .yolo-experiments table { table-layout: fixed; }
-    .yolo-experiments th:first-child { width: 50%; }
-    .yolo-experiments table td, .yolo-experiments table th { font-size: 25px !important; padding: 19px 18px !important; }
-    #yoloResults2 table td, #yoloResults2 table th { padding: 9px 18px !important; }
-    .yolo-experiments .tiling-image-size { font-size: 18px !important; line-height: 1.2; margin-top: 5px; }
+    .yolo-experiments th:first-child { width: 52%; }
+    .yolo-experiments table td, .yolo-experiments table th { font-size: 23px !important; padding: 13px 16px !important; }
+    #yoloResults2 table td, #yoloResults2 table th { padding: 8px 16px !important; font-size: 21px !important; }
+    .yolo-experiments .tiling-image-size { font-size: 16px !important; line-height: 1.2; margin-top: 3px; }
     .yolo-experiments .result-no-gain td { background: #fff0d0; color: #8a4200; font-weight: 750; }
     .yolo-experiments .result-best td { background: var(--teal-soft); color: var(--ink-main); font-weight: 750; }
 
     #finalTestResults table { table-layout: fixed; }
-    #finalTestResults th:first-child { width: 52%; }
-    #finalTestResults table td, #finalTestResults table th { font-size: 26px !important; padding: 28px 18px !important; }
-    #finalTestResults table small { font-size: 20px !important; margin-top: 9px; line-height: 1.4; }
+    #finalTestResults th:first-child { width: 42%; }
+    #finalTestResults table td, #finalTestResults table th { font-size: 22px !important; padding: 18px 12px !important; }
+    #finalTestResults table th { font-size: 18px !important; }
+    #finalTestResults table small { font-size: 16px !important; margin-top: 6px; line-height: 1.3; }
+    #finalTestResults .result-best td { background: var(--teal-soft); color: var(--ink-main); font-weight: 750; }
 
     #limitationsFocus .limitations-table { height: 100%; table-layout: fixed; }
     #limitationsFocus .limitations-table th { font-size: 24px !important; padding: 17px 22px !important; }
@@ -1334,49 +1353,74 @@
     </section>
 
     <!-- SLIDE 27 -->
-    <section class="slide yolo-experiments" id="yoloResults1" data-title="Kết quả thực nghiệm: YOLOv8s (1/2)">
-      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Kết quả thực nghiệm: YOLOv8s (1/2)</h2><span class="eyebrow">08 · Kết quả</span></div><div class="takeaway">So sánh các cấu hình YOLOv8s bằng <strong>mAP@0.5</strong> và <strong>mAP@0.5:0.95</strong>. Đơn vị: %.</div></div>
-      <div class="slide-body"><table class="acad"><thead><tr><th>Cấu hình YOLOv8s</th><th class="num">mAP@0.5</th><th class="num">mAP@0.5:0.95</th></tr></thead><tbody><tr class=""><td><strong>Baseline</strong></td><td class="num">44,56%</td><td class="num">26,62%</td></tr><tr class=""><td><strong>Augmentation HSV</strong></td><td class="num">45,56%</td><td class="num">26,63%</td></tr><tr class=""><td><strong>Độ phân giải 960 px</strong></td><td class="num">56,20%</td><td class="num">35,34%</td></tr><tr class=""><td><strong>Độ phân giải 1280 px</strong></td><td class="num">66,86%</td><td class="num">42,66%</td></tr><tr class=""><td><strong>Tiling 640</strong><small class="tiling-image-size">Image size: 1280 px</small></td><td class="num">75,77%</td><td class="num">50,96%</td></tr></tbody></table><p class="read-callout"><strong>Baseline:</strong> YOLOv8s 640 px, không tiling, không augmentation.</p></div>
+    <section class="slide yolo-experiments" id="yoloResults1" data-title="Kết quả thực nghiệm: YOLOv8 (1/2)">
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Kết quả thực nghiệm: YOLOv8 (1/2)</h2><span class="eyebrow">08 · Kết quả Val</span></div><div class="takeaway">So sánh các cấu hình YOLOv8 trên <strong>486 ảnh Val</strong> bằng <strong>mAP@0.5</strong> và <strong>mAP@0.5:0.95</strong> (%).</div></div>
+      <div class="slide-body"><table class="acad"><thead><tr><th>Cấu hình thí nghiệm</th><th class="num">mAP@0.5</th><th class="num">mAP@0.5:0.95</th></tr></thead><tbody><tr class=""><td><strong>Baseline</strong> (YOLOv8s, 640 px)</td><td class="num">44,56%</td><td class="num">26,62%</td></tr><tr class=""><td><strong>YOLOv8s 640 px + HSV</strong></td><td class="num">45,56%</td><td class="num">26,63%</td></tr><tr class="result-no-gain"><td><strong>YOLOv8s 640 px + Cosine LR</strong></td><td class="num">44,25%</td><td class="num">25,81%</td></tr><tr class=""><td><strong>YOLOv8s 960 px</strong></td><td class="num">56,20%</td><td class="num">35,34%</td></tr><tr class=""><td><strong>YOLOv8s 1280 px</strong></td><td class="num">66,86%</td><td class="num">42,66%</td></tr><tr class=""><td><strong>YOLOv8m 1280 px</strong></td><td class="num">70,72%</td><td class="num">45,07%</td></tr></tbody></table><p class="read-callout"><strong>Tăng kích thước ảnh 640 → 1280 px</strong> giúp tăng +22,30 / +16,04 điểm. Giữ YOLOv8s thay vì YOLOv8m để tối ưu tốc độ suy luận cục bộ.</p></div>
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
 
     <!-- SLIDE 28 -->
     <section class="slide yolo-experiments" id="yoloResults2" data-title="Kết quả thực nghiệm: YOLOv8s (2/2)">
-      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Kết quả thực nghiệm: YOLOv8s (2/2)</h2><span class="eyebrow">08 · Kết quả</span></div><div class="takeaway">So sánh các cấu hình YOLOv8s bằng <strong>mAP@0.5</strong> và <strong>mAP@0.5:0.95</strong>. Đơn vị: %.</div></div>
-      <div class="slide-body"><table class="acad"><thead><tr><th>Cấu hình YOLOv8s</th><th class="num">mAP@0.5</th><th class="num">mAP@0.5:0.95</th></tr></thead><tbody><tr class=""><td><strong>Tiling 480</strong><small class="tiling-image-size">Image size: 1280 px</small></td><td class="num">76,50%</td><td class="num">51,34%</td></tr><tr class="result-no-gain"><td><strong>Class weight 0,25</strong><small class="tiling-image-size">Image size: 1280 px · Tiling 640</small></td><td class="num">73,34%</td><td class="num">49,58%</td></tr><tr class="result-no-gain"><td><strong>Class weight 0,5</strong><small class="tiling-image-size">Image size: 1280 px · Tiling 640</small></td><td class="num">75,56%</td><td class="num">50,94%</td></tr><tr class=""><td><strong>Xử lý box sạch</strong><small class="tiling-image-size">Image size: 1280 px · Tiling 640</small></td><td class="num">82,46%</td><td class="num">55,33%</td></tr><tr class="result-best"><td><strong>1280 px + Tiling 480</strong><small class="tiling-image-size">Đã xử lý box sạch</small></td><td class="num">86,71%</td><td class="num">58,85%</td></tr></tbody></table><p class="read-callout"><strong>Class weight 0,25 và 0,5:</strong> cả hai chỉ số mAP đều giảm so với Tiling 640, chưa mang lại cải thiện.</p></div>
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Kết quả thực nghiệm: YOLOv8s (2/2)</h2><span class="eyebrow">08 · Kết quả Val</span></div><div class="takeaway">Tác động của <strong>Tiling</strong>, <strong>Class weight</strong> và <strong>lọc nhãn + HSV</strong> trên <strong>486 ảnh Val</strong> (%).</div></div>
+      <div class="slide-body"><table class="acad"><thead><tr><th>Cấu hình YOLOv8s (1280 px)</th><th class="num">mAP@0.5</th><th class="num">mAP@0.5:0.95</th></tr></thead><tbody><tr class=""><td><strong>Tiling 640</strong><small class="tiling-image-size">Nhãn gốc khử trùng khít</small></td><td class="num">75,77%</td><td class="num">50,96%</td></tr><tr class=""><td><strong>Tiling 480</strong><small class="tiling-image-size">Nhãn gốc khử trùng khít</small></td><td class="num">76,50%</td><td class="num">51,34%</td></tr><tr class="result-no-gain"><td><strong>Class weight 0,25</strong><small class="tiling-image-size">Tiling 640</small></td><td class="num">73,34%</td><td class="num">49,58%</td></tr><tr class="result-no-gain"><td><strong>Class weight 0,50</strong><small class="tiling-image-size">Tiling 640</small></td><td class="num">75,56%</td><td class="num">50,94%</td></tr><tr class=""><td><strong>Tiling 640 + Lọc nhãn + HSV</strong><small class="tiling-image-size">Nhãn lọc hai tầng &amp; rà soát thủ công</small></td><td class="num">85,39%</td><td class="num">55,33%</td></tr><tr class="result-best"><td><strong>Tiling 480 + Lọc nhãn + HSV</strong><small class="tiling-image-size">Cấu hình YOLOv8s tốt nhất (NMS 0,80 · Conf 0,45)</small></td><td class="num">86,71%</td><td class="num">58,85%</td></tr></tbody></table><p class="read-callout"><strong>Class weight</strong> làm giảm mAP; kết hợp <strong>1280 px + Tiling 480 + lọc nhãn + HSV</strong> vượt baseline +42,15 / +32,23 điểm.</p></div>
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
 
     <!-- SLIDE 29 -->
-    <section class="slide" id="resultsComparison" data-title="Kết quả thực nghiệm: Faster R-CNN">
-      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Kết quả thực nghiệm: Faster R-CNN</h2><span class="eyebrow">08 · Kết quả</span></div><div class="takeaway">So sánh các cấu hình bằng <strong>mAP@0.5</strong> và <strong>mAP@0.5:0.95</strong>. Đơn vị: %.</div></div>
-      <div class="slide-body"><table class="acad combined-results"><thead><tr><th>Mô hình và cấu hình</th><th class="num">mAP@0.5</th><th class="num">mAP@0.5:0.95</th></tr></thead><tbody>
-        
-        
-        
-        <tr style="background:var(--teal-soft);"><td><strong>Faster R-CNN (Tiling 640)</strong><small>1280 px · HSV · Anchor (16, 32, 64, 128, 256) · Dữ liệu sạch</small></td><td class="num"><strong>83,76%</strong></td><td class="num"><strong>55,37%</strong></td></tr>
-        <tr><td><strong>Faster R-CNN (Tiling 480)</strong><small>1280 px · HSV · Anchor (16, 32, 64, 128, 256) · Dữ liệu sạch</small></td><td class="num">81,19%</td><td class="num">51,76%</td></tr>
-      </tbody></table><p class="read-callout"><strong>Trong hai cấu hình tiling:</strong> Tiling 640 đạt kết quả cao hơn ở cả hai chỉ số mAP.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
+    <section class="slide" id="resultsComparison" data-title="Kết quả thực nghiệm: Faster R-CNN v2">
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Kết quả thực nghiệm: Faster R-CNN v2</h2><span class="eyebrow">08 · Kết quả Val</span></div><div class="takeaway">Tất cả cấu hình Faster R-CNN ResNet-50-FPN v2 huấn luyện trên <strong>nhãn đã lọc kèm HSV</strong>, đánh giá trên <strong>486 ảnh Val</strong> (%).</div></div>
+      <div class="slide-body"><table class="acad combined-results"><thead><tr><th>Cấu hình Faster R-CNN v2</th><th class="num">mAP@0.5</th><th class="num">mAP@0.5:0.95</th></tr></thead><tbody>
+        <tr><td><strong>640 px · Anchor [16–256]</strong></td><td class="num">55,79%</td><td class="num">33,42%</td></tr>
+        <tr><td><strong>640 px · Anchor [32–512]</strong></td><td class="num">57,95%</td><td class="num">33,97%</td></tr>
+        <tr><td><strong>640 px · Anchor [16–256] · Tiling 640</strong></td><td class="num">50,72%</td><td class="num">30,84%</td></tr>
+        <tr><td><strong>640 px · Anchor [32–512] · Tiling 640</strong></td><td class="num">57,05%</td><td class="num">34,33%</td></tr>
+        <tr class="result-best"><td><strong>1280 px · Anchor [16–256]</strong><small>Chọn tốt nhất (NMS 0,75 · Conf 0,25)</small></td><td class="num">80,99%</td><td class="num">52,36%</td></tr>
+        <tr><td><strong>1280 px · Anchor [32–512]</strong></td><td class="num">81,05%</td><td class="num">51,20%</td></tr>
+        <tr><td><strong>1280 px · Anchor [16–256] · Tiling 640</strong></td><td class="num">80,31%</td><td class="num">51,02%</td></tr>
+        <tr><td><strong>1280 px · Anchor [32–512] · Tiling 640</strong></td><td class="num">81,63%</td><td class="num">51,44%</td></tr>
+      </tbody></table><p class="read-callout"><strong>Tăng 640 → 1280 px</strong> mang lại bước nhảy lớn nhất; chọn toàn ảnh <strong>1280 px, anchor từ 16 px</strong> vì đạt mAP@0.5:0.95 cao nhất (52,36%).</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
 
 
     <!-- SLIDE 30 -->
-    <section class="slide" id="finalTestResults" data-title="Đánh giá cuối trên tập Test">
-      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Đánh giá cuối trên tập Test</h2><span class="eyebrow">08 · Kết quả</span></div><div class="takeaway">So sánh <strong>YOLOv8s baseline</strong> và <strong>YOLOv8s cải tiến tốt nhất</strong> trên <strong>401 ảnh Test</strong>.</div></div>
-      <div class="slide-body"><table class="acad"><thead><tr><th>Mô hình</th><th class="num">mAP@0.5</th><th class="num">mAP@0.5:0.95</th></tr></thead><tbody>
-        <tr><td><strong>YOLOv8s baseline</strong><small>640 px · Không tiling, không augmentation</small></td><td class="num">40,49%</td><td class="num">24,62%</td></tr>
-        <tr><td><strong>YOLOv8s cải tiến tốt nhất</strong><small>1280 px + Tiling 480 · Đã xử lý box sạch</small></td><td class="num"><strong>79,76%</strong></td><td class="num"><strong>54,47%</strong></td></tr>
-      </tbody></table><p class="read-callout">Cấu hình tốt nhất được chọn từ bảng thực nghiệm. Chỉ số hiển thị theo %.</p></div>
+    <section class="slide" id="finalTestResults" data-title="Đối sánh trên tập Val và Test">
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Đối sánh trên tập Val và Test độc lập</h2><span class="eyebrow">08 · Kết quả chính</span></div><div class="takeaway">So sánh <strong>Baseline</strong> và hai mô hình tốt nhất trên <strong>486 ảnh Val</strong> và <strong>401 ảnh Test độc lập</strong> (%).</div></div>
+      <div class="slide-body"><table class="acad"><thead><tr><th>Mô hình và cấu hình</th><th class="num">Val<br />mAP@0.5</th><th class="num">Val<br />mAP@0.5:0.95</th><th class="num">Test<br />mAP@0.5</th><th class="num">Test<br />mAP@0.5:0.95</th></tr></thead><tbody>
+        <tr><td><strong>YOLOv8s baseline</strong><small>640 px · Không tiling, không HSV</small></td><td class="num">44,56%</td><td class="num">26,62%</td><td class="num">40,49%</td><td class="num">24,62%</td></tr>
+        <tr><td><strong>Faster R-CNN v2 tốt nhất</strong><small>1280 px · Anchor 16 · Lọc nhãn + HSV</small></td><td class="num">80,99%</td><td class="num">52,36%</td><td class="num">77,19%</td><td class="num">49,82%</td></tr>
+        <tr class="result-best"><td><strong>YOLOv8s cải tiến tốt nhất</strong><small>1280 px · Tiling 480 · Lọc nhãn + HSV</small></td><td class="num">86,71%</td><td class="num">58,85%</td><td class="num">79,76%</td><td class="num">54,47%</td></tr>
+      </tbody></table><p class="read-callout"><strong>Trên tập Test độc lập:</strong> YOLOv8s cải tiến vượt baseline <strong>+39,27 / +29,85</strong> điểm và cao hơn Faster R-CNN v2 <strong>+2,57 / +4,65</strong> điểm.</p></div>
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
 
     <!-- SLIDE 31 -->
-    <section class="slide small-results-filled" data-title="Biển nhỏ: Mô hình baseline"><div class="slide-header"><div class="header-top"><h2 class="slide-h">Biển nhỏ: Mô hình baseline</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">Diện tích GT tính trên ảnh gốc. Các ngưỡng là tích lũy, các chỉ số hiển thị theo <strong>%</strong>.</div></div><div class="slide-body"><table class="acad"><thead><tr><th>Diện tích GT</th><th class="num">Số GT</th><th class="num">mAP@0.5:0.95</th><th class="num">mAP@0.5</th><th class="num">Recall</th></tr></thead><tbody><tr class=""><td>&lt; 128 px²</td><td class="num">335</td><td class="num">2,83%</td><td class="num">11,92%</td><td class="num">12,54%</td></tr><tr class=""><td>&lt; 256 px²</td><td class="num">499</td><td class="num">7,10%</td><td class="num">21,33%</td><td class="num">24,45%</td></tr><tr class=""><td>&lt; 512 px²</td><td class="num">643</td><td class="num">13,62%</td><td class="num">32,19%</td><td class="num">36,39%</td></tr><tr class="small-primary"><td>&lt; 1.024 px²<small>Ngưỡng chính</small></td><td class="num">777</td><td class="num">19,87%</td><td class="num">39,13%</td><td class="num">43,76%</td></tr></tbody></table><p class="read-callout"><strong>Ở ngưỡng chính:</strong> mAP@0.5:0.95 = <strong>19,87%</strong>, mAP@0.5 = <strong>39,13%</strong>, Recall = <strong>43,76%</strong>.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
+    <section class="slide" id="overallErrorComparison" data-title="Phân tích các loại lỗi (Bảng 5)">
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Phân tích các loại lỗi (toàn tập đã lọc)</h2><span class="eyebrow">08 · Phân tích lỗi</span></div><div class="takeaway">Số lượng lỗi và tỷ trọng (%) của YOLOv8s baseline và hai mô hình cải tiến trên bộ dữ liệu đã lọc nhãn.</div></div>
+      <div class="slide-body"><table class="acad"><thead><tr><th>Loại lỗi</th><th class="num">Baseline (%)</th><th class="num">Faster R-CNN cải tiến (%)</th><th class="num">YOLOv8s cải tiến (%)</th></tr></thead><tbody><tr><td><strong>Bỏ sót</strong></td><td class="num">563 (77,02)</td><td class="num">130 (38,58)</td><td class="num"><strong>105 (33,87)</strong></td></tr><tr><td><strong>Sai lớp</strong></td><td class="num">45 (6,16)</td><td class="num">30 (8,90)</td><td class="num"><strong>21 (6,77)</strong></td></tr><tr><td><strong>Sai định vị</strong></td><td class="num">22 (3,01)</td><td class="num">15 (4,45)</td><td class="num"><strong>0 (0,00)</strong></td></tr><tr><td><strong>Sai cả định vị và lớp</strong></td><td class="num">4 (0,55)</td><td class="num">1 (0,30)</td><td class="num">1 (0,32)</td></tr><tr><td><strong>Dự đoán thừa</strong></td><td class="num"><strong>97 (13,27)</strong></td><td class="num">161 (47,77)</td><td class="num">183 (59,03)</td></tr><tr class="total-row"><td><strong>Tổng bản ghi lỗi</strong></td><td class="num">731 (100)</td><td class="num">337 (100)</td><td class="num"><strong>310 (100)</strong></td></tr></tbody></table>
+        <p class="read-callout"><strong>Tổng lỗi giảm 53,9%</strong> ở Faster R-CNN và <strong>57,6%</strong> ở YOLOv8s nhờ giảm mạnh bỏ sót (563 → 130 → 105), nhưng dự đoán thừa tăng thành nhóm lỗi lớn nhất.</p>
+      </div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
+    </section>
 
     <!-- SLIDE 32 -->
-    <section class="slide small-results-filled" data-title="Biển nhỏ: Mô hình tốt nhất hiện tại"><div class="slide-header"><div class="header-top"><h2 class="slide-h">Biển nhỏ: Mô hình tốt nhất hiện tại</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">Diện tích GT tính trên ảnh gốc. Các ngưỡng là tích lũy, các chỉ số hiển thị theo <strong>%</strong>.</div></div><div class="slide-body"><table class="acad"><thead><tr><th>Diện tích GT</th><th class="num">Số GT</th><th class="num">mAP@0.5:0.95</th><th class="num">mAP@0.5</th><th class="num">Recall</th></tr></thead><tbody><tr class=""><td>&lt; 128 px²</td><td class="num">335</td><td class="num">37,55%</td><td class="num">70,00%</td><td class="num">84,18%</td></tr><tr class=""><td>&lt; 256 px²</td><td class="num">499</td><td class="num">47,79%</td><td class="num">79,31%</td><td class="num">88,38%</td></tr><tr class=""><td>&lt; 512 px²</td><td class="num">643</td><td class="num">52,59%</td><td class="num">81,73%</td><td class="num">90,20%</td></tr><tr class="small-primary"><td>&lt; 1.024 px²<small>Ngưỡng chính</small></td><td class="num">777</td><td class="num">56,42%</td><td class="num">84,46%</td><td class="num">91,25%</td></tr></tbody></table><p class="read-callout"><strong>Ở ngưỡng chính:</strong> mAP@0.5:0.95 tăng <strong>36,55 điểm phần trăm</strong>, mAP@0.5 tăng <strong>45,34 điểm phần trăm</strong> và Recall tăng <strong>47,49 điểm phần trăm</strong> so với baseline.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
+    <section class="slide" id="smallObjectMetricsChart" data-title="Biển nhỏ: Biểu đồ so sánh mAP &amp; Recall">
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">So sánh hiệu năng trên biển báo nhỏ</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">So sánh <strong>mAP@0.5</strong>, <strong>mAP@0.5:0.95</strong> và <strong>Recall</strong> (%) của ba mô hình theo ngưỡng diện tích tích lũy trên ảnh gốc.</div></div>
+      <div class="slide-body">
+        <button class="chart-figure-btn" type="button" aria-label="Phóng to biểu đồ hiệu năng biển báo nhỏ" onclick="openLightbox('assets/small_object_metrics.png', 'So sánh mAP@0.5, mAP@0.5:0.95 và Recall (%) theo ngưỡng diện tích biển báo tích lũy trên ảnh gốc.')"><img src="assets/small_object_metrics.png" alt="Biểu đồ so sánh mAP@0.5, mAP@0.5:0.95 và Recall của YOLOv8s baseline, Faster R-CNN cải tiến và YOLOv8s cải tiến theo ngưỡng diện tích tích lũy" /></button>
+        <p class="read-callout"><strong>Ở nhóm &lt; 128 px² đến &lt; 1.024 px²:</strong> YOLOv8s cải tiến dẫn đầu trên cả ba chỉ số (mAP@0.5:0.95 đạt <strong>56,43%</strong>, cao hơn Faster R-CNN <strong>+10,48 điểm</strong> ở &lt; 1.024 px²).</p>
+      </div>
+      <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
+    </section>
 
     <!-- SLIDE 33 -->
+    <section class="slide small-results-filled" data-title="Biển nhỏ: YOLOv8s baseline"><div class="slide-header"><div class="header-top"><h2 class="slide-h">Biển nhỏ: YOLOv8s baseline</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">Diện tích GT tính trên ảnh gốc (tập Val). Các ngưỡng là tích lũy, các chỉ số hiển thị theo <strong>%</strong>.</div></div><div class="slide-body"><table class="acad"><thead><tr><th>Diện tích GT</th><th class="num">Số GT</th><th class="num">mAP@0.5:0.95</th><th class="num">mAP@0.5</th><th class="num">Recall</th></tr></thead><tbody><tr class=""><td>&lt; 128 px²</td><td class="num">335</td><td class="num">2,83%</td><td class="num">11,92%</td><td class="num">12,54%</td></tr><tr class=""><td>&lt; 256 px²</td><td class="num">499</td><td class="num">7,10%</td><td class="num">21,33%</td><td class="num">24,45%</td></tr><tr class=""><td>&lt; 512 px²</td><td class="num">643</td><td class="num">13,62%</td><td class="num">32,19%</td><td class="num">36,39%</td></tr><tr class="small-primary"><td>&lt; 1.024 px²<small>Ngưỡng chính</small></td><td class="num">777</td><td class="num">19,87%</td><td class="num">39,13%</td><td class="num">43,76%</td></tr></tbody></table><p class="read-callout"><strong>Ở ngưỡng &lt; 1.024 px²:</strong> mAP@0.5:0.95 = <strong>19,87%</strong>, mAP@0.5 = <strong>39,13%</strong>, Recall = <strong>43,76%</strong>; ở nhóm &lt; 128 px² bỏ sót rất nặng.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
+
+    <!-- SLIDE 32 -->
+    <section class="slide small-results-filled" data-title="Biển nhỏ: Faster R-CNN v2 cải tiến"><div class="slide-header"><div class="header-top"><h2 class="slide-h">Biển nhỏ: Faster R-CNN v2 cải tiến</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">Diện tích GT tính trên ảnh gốc (tập Val). Các ngưỡng là tích lũy, các chỉ số hiển thị theo <strong>%</strong>.</div></div><div class="slide-body"><table class="acad"><thead><tr><th>Diện tích GT</th><th class="num">Số GT</th><th class="num">mAP@0.5:0.95</th><th class="num">mAP@0.5</th><th class="num">Recall</th></tr></thead><tbody><tr class=""><td>&lt; 128 px²</td><td class="num">335</td><td class="num">24,07%</td><td class="num">54,75%</td><td class="num">60,00%</td></tr><tr class=""><td>&lt; 256 px²</td><td class="num">499</td><td class="num">32,66%</td><td class="num">63,25%</td><td class="num">69,74%</td></tr><tr class=""><td>&lt; 512 px²</td><td class="num">643</td><td class="num">40,76%</td><td class="num">71,12%</td><td class="num">75,43%</td></tr><tr class="small-primary"><td>&lt; 1.024 px²<small>Ngưỡng chính</small></td><td class="num">777</td><td class="num">45,95%</td><td class="num">76,02%</td><td class="num">78,51%</td></tr></tbody></table><p class="read-callout"><strong>So với baseline ở &lt; 1.024 px²:</strong> mAP@0.5:0.95 tăng <strong>+26,08 điểm</strong>, mAP@0.5 tăng <strong>+36,89 điểm</strong> và Recall tăng <strong>+34,75 điểm</strong>.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
+
+    <!-- SLIDE 33 -->
+    <section class="slide small-results-filled" data-title="Biển nhỏ: YOLOv8s cải tiến"><div class="slide-header"><div class="header-top"><h2 class="slide-h">Biển nhỏ: YOLOv8s cải tiến</h2><span class="eyebrow">09 · Biển nhỏ</span></div><div class="takeaway">Diện tích GT tính trên ảnh gốc (tập Val). Các ngưỡng là tích lũy, các chỉ số hiển thị theo <strong>%</strong>.</div></div><div class="slide-body"><table class="acad"><thead><tr><th>Diện tích GT</th><th class="num">Số GT</th><th class="num">mAP@0.5:0.95</th><th class="num">mAP@0.5</th><th class="num">Recall</th></tr></thead><tbody><tr class=""><td>&lt; 128 px²</td><td class="num">335</td><td class="num">37,56%</td><td class="num">70,01%</td><td class="num">72,84%</td></tr><tr class=""><td>&lt; 256 px²</td><td class="num">499</td><td class="num">47,80%</td><td class="num">79,31%</td><td class="num">79,56%</td></tr><tr class=""><td>&lt; 512 px²</td><td class="num">643</td><td class="num">52,59%</td><td class="num">81,74%</td><td class="num">83,05%</td></tr><tr class="small-primary"><td>&lt; 1.024 px²<small>Ngưỡng chính</small></td><td class="num">777</td><td class="num">56,43%</td><td class="num">84,47%</td><td class="num">85,20%</td></tr></tbody></table><p class="read-callout"><strong>Ở &lt; 1.024 px²:</strong> vượt baseline <strong>+36,56 / +45,34 / +41,44 điểm</strong> và cao hơn Faster R-CNN <strong>+10,48 điểm</strong> mAP@0.5:0.95.</p></div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div></section>
+
+    <!-- SLIDE 34 -->
     <section class="slide" id="errorComparison" data-title="Phân tích lỗi trên biển báo nhỏ">
-      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Phân tích lỗi trên biển báo nhỏ</h2><span class="eyebrow">09 · Lỗi biển nhỏ</span></div><div class="takeaway">So sánh baseline và mô hình tốt nhất. Phạm vi: biển nhỏ có diện tích <strong>&lt; 1.024 px²</strong> trên ảnh gốc.</div></div>
-      <div class="slide-body"><table class="acad"><thead><tr><th>Loại lỗi</th><th>Điều kiện / mô tả</th><th class="num">Baseline</th><th class="num">Cải tiến<br />tốt nhất</th><th class="num">Thay đổi</th></tr></thead><tbody><tr><td><strong>Bỏ sót</strong></td><td>IoU &lt; 0.1</td><td class="num">380</td><td class="num"><strong>45</strong></td><td class="num" style="color:var(--teal);font-weight:750;">−335</td></tr><tr><td><strong>Sai lớp</strong></td><td>IoU ≥ 0.5, sai lớp</td><td class="num">32</td><td class="num"><strong>16</strong></td><td class="num" style="color:var(--teal);font-weight:750;">−16</td></tr><tr><td><strong>Lệch vị trí</strong></td><td>Đúng lớp, 0.1 ≤ IoU &lt; 0.5</td><td class="num">21</td><td class="num"><strong>6</strong></td><td class="num" style="color:var(--teal);font-weight:750;">−15</td></tr><tr><td><strong>Lệch + sai lớp</strong></td><td>Sai lớp, 0.1 ≤ IoU &lt; 0.5</td><td class="num">4</td><td class="num"><strong>1</strong></td><td class="num" style="color:var(--teal);font-weight:750;">−3</td></tr><tr><td><strong>Trùng lặp</strong></td><td>Trùng GT đã khớp</td><td class="num">43</td><td class="num"><strong>204</strong></td><td class="num" style="color:var(--danger);font-weight:750;">+161</td></tr><tr><td><strong>Dự đoán thừa</strong></td><td>Ngoài vùng GT</td><td class="num">54</td><td class="num"><strong>342</strong></td><td class="num" style="color:var(--danger);font-weight:750;">+288</td></tr></tbody></table>
-        <p class="read-callout"><strong>Thay đổi = Cải tiến − Baseline.</strong> Số âm là giảm lỗi; số dương là tăng lỗi trong nhóm tương ứng.</p>
+      <div class="slide-header"><div class="header-top"><h2 class="slide-h">Phân tích lỗi trên biển báo nhỏ (&lt; 1.024 px²)</h2><span class="eyebrow">09 · Lỗi biển nhỏ</span></div><div class="takeaway">Số lượng và tỷ trọng (%) từng loại lỗi của 3 mô hình. Dự đoán thừa bao gồm dự đoán trùng lặp.</div></div>
+      <div class="slide-body"><table class="acad"><thead><tr><th>Loại lỗi</th><th class="num">Baseline</th><th class="num">Faster R-CNN cải tiến</th><th class="num">YOLOv8s cải tiến</th></tr></thead><tbody><tr><td><strong>Bỏ sót</strong></td><td class="num">380 (71,16%)</td><td class="num">125 (40,06%)</td><td class="num"><strong>96 (36,50%)</strong></td></tr><tr><td><strong>Sai lớp</strong></td><td class="num">32 (5,99%)</td><td class="num">26 (8,33%)</td><td class="num"><strong>18 (6,84%)</strong></td></tr><tr><td><strong>Sai định vị</strong></td><td class="num">21 (3,93%)</td><td class="num">15 (4,81%)</td><td class="num"><strong>0 (0,00%)</strong></td></tr><tr><td><strong>Sai cả định vị và lớp</strong></td><td class="num">4 (0,75%)</td><td class="num">1 (0,32%)</td><td class="num">1 (0,38%)</td></tr><tr><td><strong>Dự đoán thừa</strong></td><td class="num"><strong>97 (18,16%)</strong></td><td class="num">145 (46,47%)</td><td class="num">148 (56,27%)</td></tr><tr class="total-row"><td><strong>Tổng lỗi</strong></td><td class="num">534 (100%)</td><td class="num">312 (100%)</td><td class="num"><strong>263 (100%)</strong></td></tr></tbody></table>
+        <p class="read-callout"><strong>Tổng lỗi giảm 41,6%</strong> ở Faster R-CNN và <strong>50,7%</strong> ở YOLOv8s nhờ giảm bỏ sót mạnh, nhưng dự đoán thừa là nhóm lỗi lớn nhất cần kiểm soát tiếp.</p>
       </div><div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
     </section>
 
@@ -1392,7 +1436,7 @@
     <section class="slide" id="limitationsFocus" data-title="Hạn chế &amp; Hướng phát triển">
       <div class="slide-header"><div class="header-top"><h2 class="slide-h">Hạn chế &amp; Hướng phát triển</h2><span class="eyebrow amber">11 · Tự đánh giá</span></div><div class="takeaway">Tập trung vào biển rất nhỏ và chi phí xử lý khi tăng độ phân giải hoặc dùng tiling.</div></div>
       <div class="slide-body"><table class="acad limitations-table"><thead><tr><th>Hạn chế</th><th>Hướng phát triển</th></tr></thead><tbody>
-        <tr><td><strong>Biển rất nhỏ vẫn khó phát hiện</strong><p>mAP@0.5:0.95 ở nhóm &lt; 128 px² mới đạt <strong>37,55%</strong>.</p></td><td>Nghiên cứu các phương pháp xử lý và phát hiện đối tượng nhỏ nhằm cải thiện khả năng nhận diện biển báo có kích thước rất nhỏ trong ảnh.</td></tr>
+        <tr><td><strong>Biển rất nhỏ vẫn khó phát hiện</strong><p>mAP@0.5:0.95 ở nhóm &lt; 128 px² mới đạt <strong>37,56%</strong> (YOLOv8s) và <strong>24,07%</strong> (Faster R-CNN).</p></td><td>Nghiên cứu các phương pháp xử lý và phát hiện đối tượng nhỏ nhằm cải thiện khả năng nhận diện biển báo có kích thước rất nhỏ trong ảnh.</td></tr>
         <tr><td><strong>Chi phí xử lý tăng</strong><p>Khi tăng độ phân giải hoặc dùng tiling.</p></td><td>Nghiên cứu các kỹ thuật tối ưu suy luận để mô hình chạy hiệu quả hơn trên CPU đời cũ, có năng lực xử lý hạn chế.</td></tr>
       </tbody></table></div>
       <div class="slide-footer"><span>AIT3001 · Nhóm 6</span><span></span></div>
@@ -1419,7 +1463,7 @@
     <!-- Navigation Controls -->
     <div class="nav-controls" aria-label="Điều khiển slide">
       <button class="nav-btn" onclick="prevSlide()" title="Slide trước (←)">←</button>
-      <span class="slide-counter"><span id="current">1</span> / <span id="total">36</span></span>
+      <span class="slide-counter"><span id="current">1</span> / <span id="total">39</span></span>
       <button class="nav-btn" onclick="nextSlide()" title="Slide sau (→)">→</button>
       <button class="nav-btn" onclick="toggleGrid()" title="Xem toàn bộ slide (G)">☰</button>
     </div>
