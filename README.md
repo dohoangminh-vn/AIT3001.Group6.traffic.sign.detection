@@ -1,6 +1,6 @@
 # Phát hiện biển báo giao thông Việt Nam (ZA Traffic 2020)
 
-> **Liên kết nhanh:** [Dữ liệu Kaggle (`ducmonday/zalo-traffic-sign`)](https://www.kaggle.com/datasets/ducmonday/zalo-traffic-sign) · [Weights & Biases (`Traffic Sign`)](https://wandb.ai/ducholmes-vietnam-national-university-hanoi/Traffic%20Sign) · [Google Drive (Báo cáo, Slide, Trọng số, Demo)](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2) · [Slide HTML](slides/index.html)
+> **Liên kết nhanh:** [Dữ liệu Kaggle (`ducmonday/zalo-traffic-sign`)](https://www.kaggle.com/datasets/ducmonday/zalo-traffic-sign) · [Weights & Biases (`Traffic Sign`)](https://wandb.ai/ducholmes-vietnam-national-university-hanoi/Traffic%20Sign) · [Google Drive (Báo cáo, Slide, Trọng số, Demo)](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2)
 
 Bài tập lớn môn **Học sâu (AIT3001 — Nhóm 6)** đối sánh **YOLOv8s** (one-stage, Ultralytics) và **Faster R-CNN ResNet-50-FPN v2** (two-stage, TorchVision) trên bộ dữ liệu camera hành trình Việt Nam **ZA Traffic 2020** (4 500 ảnh, 7 lớp biển báo), quản lý cấu hình bằng Hydra, huấn luyện GPU trên Kaggle và kèm ứng dụng demo video cục bộ (**Streamlit + OpenVINO**).
 
