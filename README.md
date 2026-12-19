@@ -42,7 +42,7 @@ Trên cùng ảnh `3363.png` (tập Val) gồm **5 biển báo cực nhỏ (`30�
 - **Faster R-CNN v2 Tốt nhất (`1280 px`, anchor `16`) — `1/5` đúng**: phát hiện chính xác `GT#3` (*Nguy hiểm*, `12×14 px`, `IoU=0.864`, `conf=0.996`); lệch vị trí kèm nhầm lớp `GT#2` (*Cấm rẽ*, `9×10 px`, `IoU=0.493`) sang *Cấm còn lại* cùng `1 FP` gần kề; bỏ sót 3 biển `30 px²`.
 - **YOLOv8s Tốt nhất (`1280 px`, tiling `480`) — `2/5` đúng (`0 FP`)**: phát hiện đúng `GT#3` (`IoU=0.830`) và là mô hình **duy nhất** bắt được biển siêu nhỏ `GT#5` (*Cấm ngược chiều*, `6×5 px`, `30 px²`, `IoU=0.647`); định vị đúng `GT#2` (`IoU=0.670`, chỉ nhầm lớp do ký hiệu mũi tên quá mờ). Cả 3 mô hình đều bỏ sót 2 biển `5×6 px` (`GT#4`, `GT#6`).
 
-> *(Tất cả sản phẩm nộp bài — `Nhom06_DeTai01.pdf`, `Nhom06_DeTai01_Slides.pdf`, `traffic_sign_slides.html`, `weights/`, `demo_sample_video.mp4` — đều nằm trong [thư mục Google Drive công khai](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2).)*
+> *(Tất cả sản phẩm nộp bài — `Nhom06_DeTai01.pdf`, `Nhom06_DeTai01_Slides.pdf`, `weights/`, `demo_sample_video.mp4` — đều nằm trong [thư mục Google Drive công khai](https://drive.google.com/drive/folders/194IE2VjVOYkcZzInsPPtJmBgNE0u-RQ2).)*
 
 ---
 
